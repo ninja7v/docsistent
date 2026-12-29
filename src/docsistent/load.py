@@ -210,7 +210,7 @@ def _crawl(
                     continue
             except ValueError:  # malformed address
                 continue
-            if not re.search(r"\.(png|jpe?g|gif|svg|webp|pdf|zip|gz|js|css|xml|ico)$", nxt, re.IGNORECASE):
+            if not re.search(r"\.(png|jpe?g|gif|svg|webp|pdf|docx|zip|gz|js|css|xml|ico)$", nxt, re.IGNORECASE):
                 seen.add(nxt)
                 queue.append(nxt)
     if queue:
@@ -278,6 +278,7 @@ def load(
                 for f in p.rglob("*")
                 if f.is_file()
                 and f.suffix.lower() in SUFFIXES
+                and not f.name.startswith("~$")  # Word's mark for a document that is open
                 and not any(x.startswith(".") or x in SKIP_DIRS for x in f.relative_to(p).parts)
             )
             if not found:

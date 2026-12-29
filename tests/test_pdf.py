@@ -3,8 +3,7 @@ import json
 import pytest
 
 from docsistent.document import Doc, locate
-from docsistent.formats import format_of, format_of_response
-from docsistent.formats import pdf as pdf_module
+from docsistent.formats import format_of, format_of_response, isolated
 from docsistent.load import LoadError, load
 from docsistent.pipeline import Evidence, Finding, Result
 from docsistent.report import FORMATS
@@ -157,7 +156,7 @@ def test_reports_show_pages():
     found = json.loads(FORMATS["sarif"](r))["runs"][0]["results"][0]
     assert found["message"]["text"].startswith("a.pdf p. 2: ")
     assert found["locations"][0]["physicalLocation"]["region"]["startLine"] == 1  # GitHub requires a line
-    assert found["locations"][0]["message"]["text"] == "page 2"
+    assert found["locations"][0]["message"]["text"] == "a.pdf p. 2"
     assert found["relatedLocations"][0]["physicalLocation"]["region"]["startLine"] == 3
 
 
@@ -167,8 +166,8 @@ def test_reports_show_pages():
 )
 def test_crash_or_endless_work_only_costs_that_file(tmp_path, monkeypatch, worker, reason):
     (tmp_path / "worker.py").write_text(worker, encoding="utf-8")
-    monkeypatch.setattr(pdf_module, "WORKER", tmp_path / "worker.py")
-    monkeypatch.setattr(pdf_module, "TIMEOUT", 1)
+    monkeypatch.setattr(isolated, "WORKER", tmp_path / "worker.py")
+    monkeypatch.setattr(isolated, "TIMEOUT", 1)
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs" / "a.md").write_text("hi", encoding="utf-8")
     (tmp_path / "docs" / "b.pdf").write_bytes(pdf(text("Hello.")))

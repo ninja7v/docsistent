@@ -173,8 +173,8 @@ def sarif(r: Result, verbose: bool = False) -> str:
         return quote(p.relative_to(Path.cwd()).as_posix()) if p.is_relative_to(Path.cwd()) else p.as_uri()
 
     def loc(doc, line, end=None, message=None):
-        if (unit := r.doc(doc).unit) != "line":  # GitHub needs a line, so the text tells the page
-            message = f"{unit} {line}" + (f": {message}" if message else "")
+        if r.doc(doc).unit != "line":  # GitHub needs a line, so the text tells the place
+            message = r.place(doc, line) + (f": {message}" if message else "")
             line = end = 1
         x = {
             "physicalLocation": {

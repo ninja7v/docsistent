@@ -27,9 +27,10 @@ docsistent docs/ --exclude "changelog*"             # leave files or folders out
 docsistent docs/ --format md -o report.md           # also: json, sarif
 ```
 
-It reads Markdown, reStructuredText, AsciiDoc, LaTeX, PDF, plain text and HTML.
+It reads Markdown, reStructuredText, AsciiDoc, LaTeX, PDF, Word (`.docx`), plain text and HTML.
 A LaTeX file is read together with the files it includes, and without its comments.
-In a PDF, the reports give pages instead of lines, and running headers and footers are left out.
+In a PDF, the reports give pages instead of lines, and in a Word document sections.
+Running headers and footers are left out, and so are comments in Word; tracked changes are read as if accepted.
 A PDF next to a file with the same name in another format is taken for its export, and left out unless you name it.
 Other file types are refused.
 Diagrams written as text (Mermaid, PlantUML, ASCII) are read; pictures are not, see [Limits](#limits).
@@ -247,7 +248,7 @@ It also found mistakes in the original texts, for example:
 - A scanned PDF must go through text recognition (OCR) first.
   Scanned pages among normal ones are listed with the pictures.
   Formulas and complex tables can come out garbled, so check such findings in the PDF.
-- In a JSON report, `line` is a page for the documents listed in `units`.
+- In a JSON report, `line` is a page or the number of a section for the documents listed in `units`.
 - Line numbers for web pages and HTML files refer to the HTML source.
 - Links are checked only in local Markdown, reStructuredText, AsciiDoc and LaTeX files.
   Headings are checked only in Markdown, and Sphinx `:ref:` labels and `toctree` entries not at all.

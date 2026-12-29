@@ -7,6 +7,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
+from textwrap import shorten
 
 from .formats import Format, markup_of
 from .safe import join
@@ -21,7 +22,7 @@ class Doc:
     links: list[str] = field(default_factory=list)
     linemap: list[int] | None = None  # source line of each line, for converted documents
     markup: Format = None  # the language of the lines; by default the name tells
-    unit: str = "line"  # what source_line counts: "line" or "page"
+    unit: str = "line"  # what source_line counts: "line", "page" or "section"
 
     def __post_init__(self):
         if self.markup is None:
@@ -45,8 +46,15 @@ class Doc:
         return self.linemap[line - 1] if self.linemap else line
 
     def place(self, n: int) -> str:
-        """How reports write a source line, or a page."""
-        return f"{self.name}:{n}" if self.unit == "line" else f"{self.name} p. {n}"
+        """How reports write a source line, a page or a section."""
+        if self.unit == "line":
+            return f"{self.name}:{n}"
+        if self.unit == "page":
+            return f"{self.name} p. {n}"
+        if not n:  # before the first heading
+            return self.name
+        title = self.markup.plain(self.markup.headings(self.lines)[n - 1][2])
+        return f'{self.name}, section "{shorten(title, 80)}"'
 
     def plain(self, text: str) -> str:
         """In a form in which a quote can be found although its markup or typography differs."""

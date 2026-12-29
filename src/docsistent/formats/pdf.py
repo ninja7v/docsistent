@@ -2,19 +2,14 @@
 
 from __future__ import annotations
 
-import json
 import re
-import subprocess
-import sys
 from collections import Counter
-from pathlib import Path
 
 from .base import Content, Format, split_lines
+from .isolated import convert
 from .markdown import MARKDOWN
 
 SCANNED = "![](scanned-page)"
-WORKER = Path(__file__).with_name("pdf_worker.py")
-TIMEOUT = 300  # seconds; 600 pages take about 10
 
 
 class Pdf(Format):
@@ -26,7 +21,7 @@ class Pdf(Format):
         start = body[:1024].find(b"%PDF-")
         if start < 0:  # the library would try to convert it from another format
             raise ValueError("not a PDF file")
-        pages = _parse(body[start:])
+        pages = convert("pdf", body[start:])["pages"]
         if not any(re.search(r"[^\W_]", page["text"]) for page in pages):
             raise ValueError("it has no text; a scanned document needs text recognition (OCR) first")
         texts = _without_running_lines([_lines(page) for page in pages], [page["number"] for page in pages])
@@ -36,22 +31,6 @@ class Pdf(Format):
             linemap=[page["number"] for page, text in zip(pages, texts, strict=True) for _ in text],
             unit="page",
         )
-
-
-def _parse(body: bytes) -> list[dict]:
-    """In a process of its own, since a damaged or hostile file can crash the library or keep it busy."""
-    try:
-        # -P: a module in the current folder, which may come with the documents, must not be loaded.
-        run = subprocess.run([sys.executable, "-P", str(WORKER)], input=body, capture_output=True, timeout=TIMEOUT)
-        answer = json.loads(run.stdout)
-    except subprocess.TimeoutExpired as e:
-        raise ValueError(f"reading the PDF took more than {TIMEOUT} seconds") from e
-    except ValueError as e:
-        why = run.stderr.decode("utf-8", "replace").strip().split("\n")[0]
-        raise ValueError(f"the PDF reader crashed: {why or f'exit code {run.returncode}'}") from e
-    if "error" in answer:
-        raise ValueError(answer["error"])
-    return answer["pages"]
 
 
 def _lines(page: dict) -> list[str]:

@@ -9,10 +9,11 @@ from .base import Content, Format
 from .html import HTML
 from .latex import LATEX, undefined_labels
 from .markdown import MARKDOWN, PLAIN
+from .office import DOCX
 from .pdf import PDF
 from .rst import RST
 
-FORMATS = (MARKDOWN, PLAIN, RST, ASCIIDOC, LATEX, HTML, PDF)
+FORMATS = (MARKDOWN, PLAIN, RST, ASCIIDOC, LATEX, HTML, PDF, DOCX)
 _BY_SUFFIX = {suffix: f for f in FORMATS for suffix in f.suffixes}
 SUFFIXES = frozenset(_BY_SUFFIX)
 
