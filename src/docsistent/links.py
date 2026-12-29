@@ -7,57 +7,55 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from .load import HTML_SUFFIXES, TEXT_SUFFIXES, USER_AGENT, Doc, headings, unfenced
+from .document import Doc
+from .formats import LATEX, SUFFIXES, undefined_labels
+from .load import USER_AGENT
+from .safe import join
 
 # A missing target counts as a file only with one of these; "releases/v1.2" is a route.
-FILE_SUFFIXES = (
-    TEXT_SUFFIXES
-    | (HTML_SUFFIXES - {".html"})
-    | {
-        ".png",
-        ".jpg",
-        ".jpeg",
-        ".gif",
-        ".svg",
-        ".webp",
-        ".pdf",
-        ".zip",
-        ".gz",
-        ".csv",
-        ".json",
-        ".yaml",
-        ".yml",
-        ".toml",
-        ".xml",
-        ".ini",
-        ".cfg",
-        ".conf",
-        ".ipynb",
-        ".py",
-        ".js",
-        ".ts",
-        ".tsx",
-        ".jsx",
-        ".sh",
-        ".ps1",
-        ".rb",
-        ".go",
-        ".rs",
-        ".java",
-        ".c",
-        ".h",
-        ".cpp",
-        ".cs",
-        ".php",
-        ".sql",
-        ".css",
-    }
-)
+FILE_SUFFIXES = (SUFFIXES - {".html"}) | {
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".svg",
+    ".webp",
+    ".pdf",
+    ".zip",
+    ".gz",
+    ".csv",
+    ".json",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".xml",
+    ".ini",
+    ".cfg",
+    ".conf",
+    ".ipynb",
+    ".py",
+    ".js",
+    ".ts",
+    ".tsx",
+    ".jsx",
+    ".sh",
+    ".ps1",
+    ".rb",
+    ".go",
+    ".rs",
+    ".java",
+    ".c",
+    ".h",
+    ".cpp",
+    ".cs",
+    ".php",
+    ".sql",
+    ".css",
+}
 
 
 @dataclass
@@ -68,85 +66,9 @@ class BrokenLink:
     reason: str
 
 
-def slug(title: str) -> str:
-    title = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", title)
-    title = re.sub(r"<[^>]+>|[`*]", "", title).strip().lower()
-    return re.sub(r"[^\w\- ]", "", title).replace(" ", "-")
-
-
-def _anchors(doc: Doc) -> set[str]:
-    out: set[str] = set()
-    for _, _, title in headings(doc.lines, doc.kind):
-        explicit = re.search(r"\{:?[^{}]*#([\w\-.:]+)[^{}]*\}\s*$", title)
-        if explicit:
-            out.add(explicit[1].lower())
-            title = title[: explicit.start()]
-        base = s = slug(title)
-        n = 0
-        while s in out:
-            n += 1
-            s = f"{base}-{n}"
-            out.add(f"{base}_{n}")  # MkDocs style
-        out.add(s)
-    out |= {m.lower() for m in re.findall(r"""(?:id|name)=["']([^"']+)["']""", doc.text)}
-    return out
-
-
 def checkable(doc: Doc) -> bool:
     """Rendered pages lose their anchors in conversion, so only local source files qualify."""
-    return doc.path is not None and doc.path.suffix.lower() in (".md", ".markdown", ".mdx", ".rst", ".adoc")
-
-
-_RST_CODE = r"\s*\.\. (?:code|code-block|sourcecode|parsed-literal|literalinclude|highlight|raw|math|prompt|doctest)::"
-
-
-def _prose(doc: Doc) -> Iterator[tuple[int, str]]:
-    """(line, text) outside code, without inline code."""
-    literal = None  # indentation of what introduced a reStructuredText literal block
-    for i, line in unfenced(doc.lines, doc.kind):
-        if doc.kind == "rst":
-            indent = len(line) - len(line.lstrip())
-            if literal is not None:
-                if not line.strip() or indent > literal:
-                    continue
-                literal = None
-            directive = re.match(r"\s*\.\. ", line)
-            if re.match(_RST_CODE, line) or (not directive and line.rstrip().endswith("::")):
-                literal = indent
-            line = re.sub(r"``.*?``", "", line)
-        elif doc.kind == "adoc":
-            if line.startswith("//"):
-                continue
-            line = re.sub(r"`[^`]*`", "", line)
-        else:
-            line = re.sub(r"`[^`]*`", "", line)
-        yield i + 1, line
-
-
-def targets(doc: Doc) -> Iterator[tuple[int, str, str]]:
-    """(line, kind, target) of every link. The kind is "link", "doc" (a Sphinx page) or "xref" (AsciiDoc)."""
-    for n, line in _prose(doc):
-        if doc.kind == "rst":
-            found = [("doc", a or b) for a, b in re.findall(r":doc:`(?:[^`<]*<([^`<>]+)>|([^`<>]+))`", line)]
-            found += [("link", x) for x in re.findall(r":download:`(?:[^`<]*<)?([^`<>\s]+)>?`", line)]
-            found += [("link", x) for x in re.findall(r"<([^<>`\s]+)>`__?(?!\w)", line)]
-            found += [("link", x) for x in re.findall(r"^\s*\.\. _(?:`[^`]+`|(?:[^:`\\]|\\.)+):\s+(\S+)\s*$", line)]
-            # name_ refers to another target
-            found = [(k, x) for k, x in found if not x.endswith("_") and "|" not in x]
-        elif doc.kind == "adoc":
-            found = [("link", x) for x in re.findall(r"\blink:([^\s\[\]]+)\[", line)]
-            found += [("link", x) for x in re.findall(r"(?<![:\w])(https?://[^\s\[\]<>]+)\[", line)]
-            found += [("xref", x) for x in re.findall(r"\bxref:([^\s\[\]]+)\[", line)]
-            found += [("xref", x.strip()) for x in re.findall(r"<<([^<>,]+)(?:,[^<>]*)?>>", line)]
-            found = [(k, x) for k, x in found if "{" not in x]
-        else:
-            found = [("link", x) for x in re.findall(r"(?<!!)\[[^\]]*\]\(<?((?:[^()\s>]|\([^()\s]*\))+)", line)]
-            found += [
-                ("link", x) for x in re.findall(r"""^ {0,3}\[(?!\^)[^\]]+\]:\s*<?([^\s>]+)>?\s*(?:["'(].*)?$""", line)
-            ]
-            found += [("link", x) for x in re.findall(r"<(https?://[^\s<>]+)>", line)]
-        for kind, target in dict.fromkeys(found):
-            yield n, kind, target
+    return doc.path is not None and doc.linemap is None and doc.markup.checks_links
 
 
 def _page(path: Path, target: str) -> bool | None:
@@ -158,28 +80,68 @@ def _page(path: Path, target: str) -> bool | None:
         base = next((p for p in path.parents if (p / "conf.py").exists()), None)
         if base is None:
             return None
-    page = base / target.lstrip("/")
-    return any(Path(f"{page}{x}").exists() for x in (*TEXT_SUFFIXES, ".ipynb"))
+    try:
+        page = join(base, target.lstrip("/"))
+    except ValueError:
+        return None
+    return any(Path(f"{page}{x}").exists() for x in (".rst", ".md", ".txt", ".ipynb"))
 
 
 def _source(dest: Path) -> Path | None:
     """The source file of a page that is linked by its extensionless or .html route."""
-    if dest.suffix.lower() in HTML_SUFFIXES or dest.suffix.lower() in FILE_SUFFIXES:
+    if dest.suffix.lower() in FILE_SUFFIXES | {".html"}:
         pages = [dest.with_suffix(x) for x in (".md", ".rst", ".adoc")]
     else:
         pages = [Path(f"{dest}{x}") for x in (".md", ".rst", ".adoc")]
     return next((p for p in pages if p.exists()), None)
 
 
+def _undefined_labels(docs: dict[Path, Doc]) -> set[tuple[str, str]]:
+    """(document, label) of the LaTeX references without a label.
+
+    They count from the whole document, so files that no main file in the set includes are not judged.
+    """
+    parts = {path: [(x, doc.include(x)) for x in doc.markup.includes(doc.lines)] for path, doc in docs.items()}
+    included = {file for path, found in parts.items() for _, file in found if file != path}
+    verdicts: dict[tuple[str, str], bool] = {}
+    for main, doc in docs.items():
+        if main in included or not re.search(r"^\s*\\document(?:class|style)\b(?!.*\{subfiles\})", doc.text, re.M):
+            continue
+        reached, complete = [main], True
+        for path in reached:  # grows
+            for target, file in parts[path]:
+                if file in docs:
+                    reached += [file] if file not in reached else []
+                elif target != "glyphtounicode":  # which comes with LaTeX
+                    complete = False  # not in the set, or generated
+            complete &= "\\externaldocument" not in docs[path].text
+        missing = undefined_labels([docs[p].text for p in reached]) if complete else set()
+        for part in (docs[p] for p in reached):
+            for _, kind, label in part.markup.links(part.lines):
+                if kind == "label":
+                    key = part.name, label
+                    verdicts[key] = verdicts.get(key, True) and label in missing
+    return {key for key, broken in verdicts.items() if broken}
+
+
 def check_links(docs: list[Doc]) -> list[BrokenLink]:
     out = []
     local = {d.path.resolve(): d for d in docs if checkable(d)}
-    anchors = {p: _anchors(d) for p, d in local.items() if d.kind == "md"}
+    anchors = {p: d.markup.anchors(d.lines) for p, d in local.items()}
+    undefined = _undefined_labels({p: d for p, d in local.items() if d.markup is LATEX})
     for path, doc in local.items():
-        for n, kind, target in targets(doc):
+        for n, kind, target in doc.markup.links(doc.lines):
             if kind == "doc":
                 if _page(path, target.strip()) is False:
                     out.append(BrokenLink(doc.name, n, target, "page does not exist"))
+                continue
+            if kind == "label":
+                if (doc.name, target) in undefined:
+                    out.append(BrokenLink(doc.name, n, target, "no such label"))
+                continue
+            if kind == "input":
+                if doc.include(target) is None:
+                    out.append(BrokenLink(doc.name, n, target, "file does not exist"))
                 continue
             if re.match(r"[a-z][a-z0-9+.\-]*:|//|/|\{", target, re.I):
                 continue
@@ -194,7 +156,7 @@ def check_links(docs: list[Doc]) -> list[BrokenLink]:
                 if module and (module / "pages").is_dir() and not file.startswith("."):
                     base = module / "pages"
             try:
-                dest = (base / file).resolve() if file else path
+                dest = join(base, file).resolve() if file else path
                 exists = dest.exists()
             except (OSError, ValueError):  # a name that no file can have
                 out.append(BrokenLink(doc.name, n, target, "file does not exist"))
@@ -208,7 +170,7 @@ def check_links(docs: list[Doc]) -> list[BrokenLink]:
                     continue
                 else:
                     continue
-            if frag and dest in anchors and urllib.parse.unquote(frag).lower() not in anchors[dest]:
+            if frag and anchors.get(dest) is not None and urllib.parse.unquote(frag).lower() not in anchors[dest]:
                 out.append(BrokenLink(doc.name, n, target, "no such heading"))
     return out
 
@@ -257,7 +219,7 @@ def check_urls(docs: list[Doc], log=lambda msg: None) -> list[BrokenLink]:
     """Request the linked web addresses. Only 404 and 410 count as broken: sites also refuse programs."""
     places: dict[str, list[tuple[str, int, str]]] = {}
     for doc in filter(checkable, docs):
-        for n, _, target in targets(doc):
+        for n, _, target in doc.markup.links(doc.lines):
             if _public(target):
                 places.setdefault(target.split("#")[0].replace("&amp;", "&"), []).append((doc.name, n, target))
     log(f"requesting {len(places)} web addresses")

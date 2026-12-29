@@ -9,9 +9,10 @@ from pathlib import Path
 from . import __version__
 from .baseline import Baseline, BaselineError
 from .config import ConfigError, options
+from .document import Doc
 from .links import check_links, check_urls
 from .llm import BACKENDS, DEFAULT_MODEL, LLM, LLMError, Unavailable
-from .load import Doc, LoadError, load
+from .load import LoadError, load
 from .pipeline import READ_CHARS, Checker, Result, TooLarge, chars
 from .report import FORMATS
 from .safe import clean

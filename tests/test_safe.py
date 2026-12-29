@@ -3,11 +3,13 @@ import shutil
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import pytest
 
 from docsistent import chat, links
 from docsistent.llm import LLM, LLMError
+from docsistent.load import load
 from docsistent.safe import which
 
 
@@ -72,3 +74,25 @@ def test_a_model_name_cannot_be_an_option(backend, monkeypatch):
     monkeypatch.setattr("docsistent.safe.shutil.which", lambda name: name)
     with pytest.raises(LLMError, match="model name"):
         LLM(backend, "--yolo")
+
+
+@pytest.mark.parametrize(
+    "name, text",
+    [
+        ("a.md", r"[x](\\server\s\a.md) [y](%5C%5Cserver/s/a.md) [z](%2F%2Fserver/s/a.md) [w](\\server\s\)"),
+        ("a.rst", r":doc:`\\server\s\a` `x <\\server\s\a.md>`_"),
+        ("a.adoc", r"link:\\server\s\a.pdf[x] xref:\\server\s\a.adoc[y]"),
+        ("a.tex", r"\input{//server/s/a} \include{//server/s/b} \href{//server/s/a.pdf}{x}"),
+    ],
+)
+def test_documents_cannot_make_windows_log_in_to_a_server(name, text, tmp_path, monkeypatch):
+    (tmp_path / name).write_text(text, encoding="utf-8")
+    touched = []
+
+    def spied(original):
+        return lambda self, *a, **k: touched.append(str(self)) or original(self, *a, **k)
+
+    for method in ("exists", "is_file", "resolve"):
+        monkeypatch.setattr(Path, method, spied(getattr(Path, method)))
+    links.check_links(load([str(tmp_path / name)]))
+    assert touched and not [x for x in touched if "server" in x]

@@ -10,7 +10,8 @@ from test_pipeline import DOCS, Fake
 import docsistent.cli as cli
 from docsistent import prompts as P
 from docsistent.baseline import Baseline
-from docsistent.load import Doc, LoadError, _excluded, load
+from docsistent.document import Doc
+from docsistent.load import LoadError, _excluded, load
 from docsistent.pipeline import Evidence, Finding, Result
 
 

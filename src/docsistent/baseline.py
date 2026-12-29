@@ -11,7 +11,7 @@ import json
 import re
 from pathlib import Path
 
-from .load import Doc, normalise
+from .document import Doc
 from .pipeline import Finding, Result
 
 
@@ -46,9 +46,9 @@ class Baseline:
 
     def apply(self, res: Result) -> None:
         """Move the accepted findings and links out of the result."""
-        texts = _texts(res.docs)
+        docs = {d.name: d for d in res.docs}
         known = {(b["doc"], b["target"]) for b in self.links}
-        res.accepted = [f for f in res.findings if any(_same(f, x, texts) for x in self.findings)]
+        res.accepted = [f for f in res.findings if any(_same(f, x, docs) for x in self.findings)]
         res.accepted_links = [b for b in res.links if (b.doc, b.target) in known]
         gone = {id(x) for x in (*res.accepted, *res.accepted_links)}
         res.findings = [f for f in res.findings if id(f) not in gone]
@@ -59,16 +59,16 @@ class Baseline:
 
         An entry that was merely not found this time stays: runs differ.
         """
-        texts = _texts(res.docs)
+        docs = {d.name: d for d in res.docs}
 
         def present(e):
-            return e["doc"] not in texts or normalise(e["quote"]) in texts[e["doc"]]
+            return e["doc"] not in docs or docs[e["doc"]].plain(e["quote"]) in docs[e["doc"]].plain_text
 
         broken = {(b.doc, b.target) for b in res.accepted_links}
         self.findings = [x for x in self.findings if all(map(present, x["evidence"]))] + [
             _entry(f) for f in res.findings
         ]
-        self.links = [b for b in self.links if b["doc"] not in texts or (b["doc"], b["target"]) in broken]
+        self.links = [b for b in self.links if b["doc"] not in docs or (b["doc"], b["target"]) in broken]
         self.links += [{"doc": d, "target": t} for d, t in dict.fromkeys((b.doc, b.target) for b in res.links)]
 
 
@@ -76,28 +76,24 @@ def _entry(f: Finding) -> dict:
     return {"title": f.title, "verdict": f.verdict, "evidence": [{"doc": e.doc, "quote": e.quote} for e in f.evidence]}
 
 
-def _texts(docs: list[Doc]) -> dict[str, str]:
-    return {d.name: " ".join(x for x in map(normalise, d.lines) if x) for d in docs}
-
-
-def _overlap(text: str, a: str, b: str) -> bool:
-    """Whether two quotes share a passage of the text. A long line can hold several unrelated statements."""
+def _overlap(doc: Doc, a: str, b: str) -> bool:
+    """Whether two quotes share a passage of the document. A long line can hold several unrelated statements."""
 
     def spans(quote):
-        q = normalise(quote)
-        return [(m.start(), m.start() + len(q)) for m in re.finditer(re.escape(q), text)] if q else []
+        q = doc.plain(quote)
+        return [(m.start(), m.start() + len(q)) for m in re.finditer(re.escape(q), doc.plain_text)] if q else []
 
     theirs = spans(b)
     return any(s < y and x < e for s, e in spans(a) for x, y in theirs)
 
 
-def _same(f: Finding, entry: dict, texts: dict[str, str]) -> bool:
+def _same(f: Finding, entry: dict, docs: dict[str, Doc]) -> bool:
     hits = []
     for e in f.evidence:
         hit = {
             n
             for n, x in enumerate(entry["evidence"])
-            if x["doc"] == e.doc and e.doc in texts and _overlap(texts[e.doc], e.quote, x["quote"])
+            if x["doc"] == e.doc and e.doc in docs and _overlap(docs[e.doc], e.quote, x["quote"])
         }
         if not hit:  # a statement that was never accepted
             return False

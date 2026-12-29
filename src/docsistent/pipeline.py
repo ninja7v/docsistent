@@ -13,9 +13,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 
 from . import prompts as P
+from .document import Chunk, Doc, chunk, locate
 from .links import BrokenLink, check_links
 from .llm import LLMError, Unavailable
-from .load import Chunk, Doc, chunk, locate
 from .logic import Conflict, Rule, RuleError, Theory, Var
 
 CLAIMS_PER_GROUPING = 500

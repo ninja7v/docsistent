@@ -3,8 +3,8 @@ import json
 import pytest
 
 from docsistent import prompts as P
+from docsistent.document import Doc
 from docsistent.llm import LLMError, Unavailable
-from docsistent.load import Doc
 from docsistent.logic import Conflict, Rule, Theory, Var
 from docsistent.pipeline import Checker, Claim, Evidence, Finding, Result, TooLarge, merge
 from docsistent.report import FORMATS, basis

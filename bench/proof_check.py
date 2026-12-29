@@ -6,8 +6,8 @@ Pairs each decoy with the genuine statement it superficially contradicts. Any co
 import sys
 from pathlib import Path
 
+from docsistent.document import Doc
 from docsistent.llm import LLM
-from docsistent.load import Doc
 from docsistent.pipeline import Checker, Evidence, Finding, Result
 
 PAIRS = [

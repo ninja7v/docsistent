@@ -27,7 +27,8 @@ docsistent docs/ --exclude "changelog*"             # leave files or folders out
 docsistent docs/ --format md -o report.md           # also: json, sarif
 ```
 
-It reads Markdown, reStructuredText, AsciiDoc, plain text and HTML.
+It reads Markdown, reStructuredText, AsciiDoc, LaTeX, plain text and HTML.
+A LaTeX file is read together with the files it includes, and without its comments.
 Other file types, such as PDF, are refused.
 Diagrams written as text (Mermaid, PlantUML, ASCII) are read; pictures are not, see [Limits](#limits).
 
@@ -242,8 +243,9 @@ It also found mistakes in the original texts, for example:
   Every report except `--mode links` lists the pictures that were skipped, leaving out badges and images marked as decoration.
 - Results can vary between uncached runs.
 - Line numbers for web pages and HTML files refer to the HTML source.
-- Links are checked only in local Markdown, reStructuredText and AsciiDoc files.
+- Links are checked only in local Markdown, reStructuredText, AsciiDoc and LaTeX files.
   Headings are checked only in Markdown, and Sphinx `:ref:` labels and `toctree` entries not at all.
+  In LaTeX, references without a label are found if the main file is checked too, but not citations.
   Links to routes without a file extension are skipped, and so are web addresses unless you add `--check-urls`.
 - The cost shown by `--dry-run` is a line drawn through the three benchmark runs above, for the default Claude model.
 - In a folder, links to files outside that folder are not followed; they are listed as warnings.
