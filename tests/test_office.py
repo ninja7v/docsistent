@@ -288,3 +288,108 @@ def test_oversized_files_are_left_to_the_limits_of_the_library(make, tag, monkey
     changed.clear()
     body = make(tag * 60)
     assert archive.rewritten(body, lambda name, data: changed.append(name) or b"") is body and not changed
+
+
+def sp(*paragraphs, kind="", look=""):
+    text = "".join(f"<a:p>{x if x.startswith('<') else f'<a:r><a:t>{x}</a:t></a:r>'}</a:p>" for x in paragraphs)
+    place = f'<p:nvSpPr><p:nvPr><p:ph type="{kind}"/></p:nvPr></p:nvSpPr>' if kind else ""
+    return f"<p:sp>{place}<p:spPr>{look}</p:spPr><p:txBody>{text}</p:txBody></p:sp>"
+
+
+def fill(more=""):
+    return f'<a:blipFill><a:blip r:embed="i1"/>{more}</a:blipFill>'
+
+
+def pptx(*slides, notes="", order=None, before="", show="1"):
+    """The slides are stored in the order given, and shown in `order`."""
+    names = f'xmlns:p="{MAIN.replace("wordprocessing", "presentation")}" xmlns:r="{OFFICE}" xmlns:a="{DRAWING}/main"'
+
+    def rels(*targets):
+        links = (
+            f'<Relationship Id="i{n}" Type="{OFFICE}/{kind}" Target="{x}"/>' for n, (kind, x) in enumerate(targets, 1)
+        )
+        return f'<Relationships xmlns="{PACKAGE}/relationships">{"".join(links)}</Relationships>'
+
+    ids = "".join(f'<p:sldId id="{255 + n}" r:id="i{n}"/>' for n in order or range(1, len(slides) + 1))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr("_rels/.rels", rels(("officeDocument", "ppt/presentation.xml")))
+        z.writestr("ppt/presentation.xml", f"<p:presentation {names}><p:sldIdLst>{ids}</p:sldIdLst></p:presentation>")
+        z.writestr(
+            "ppt/_rels/presentation.xml.rels", rels(*(("slide", f"slides/s{n}.xml") for n in range(1, len(slides) + 1)))
+        )
+        z.writestr("ppt/media/image1.png", b"\x89PNG\r\n\x1a\n")
+        z.writestr("ppt/notes.xml", f"<p:notes {names}><p:cSld><p:spTree>{notes}</p:spTree></p:cSld></p:notes>")
+        for n, slide in enumerate(slides, 1):
+            z.writestr(
+                f"ppt/slides/_rels/s{n}.xml.rels",
+                rels(("image", "../media/image1.png"), ("notesSlide", "../notes.xml")),
+            )
+            if slide is not None:
+                tree = f"<p:cSld>{before}<p:spTree>{slide}</p:spTree></p:cSld>"
+                z.writestr(f"ppt/slides/s{n}.xml", f'<p:sld {names} show="{show}">{tree}</p:sld>')
+    return out.getvalue()
+
+
+def read_pptx(*slides, **options):
+    c = format_of("a.pptx").read(pptx(*slides, **options))
+    assert len(c.lines) == len(c.linemap)
+    return Doc("a.pptx", c.lines, linemap=c.linemap, markup=c.markup, unit=c.unit)
+
+
+def test_pptx_places_are_slides_in_the_order_shown():
+    one = sp("Setup", kind="title") + sp("The limit is 5.")
+    doc = read_pptx(one, sp("The size is 6."), order=[2, 1])
+    assert place(doc, "The size is 6.") == "a.pptx slide 1" and place(doc, "The limit is 5.") == "a.pptx slide 2"
+    assert "## Setup" in doc.lines
+
+
+def test_pptx_notes_and_hidden_slides_are_read():
+    doc = read_pptx(sp("One."), notes=sp("A note."), show="0")
+    assert place(doc, "A note.") == "a.pptx slide 1" and doc.lines[0] == "# Slide 1 (hidden)"
+
+
+def test_pptx_text_cannot_look_like_the_start_of_a_slide():
+    forged = [
+        sp(f"{mark}Slide 7")
+        for mark in ("\U0010fffd", "&#x10FFFD;", "&#x010fffd;", "&#1114109;", "&#x10&#x10FFFD;FFFD;", "# ")
+    ]
+    doc = read_pptx("".join(forged) + sp("Text."), sp("End."), notes=sp("\U0010fffdSlide 8"))
+    assert place(doc, "Text.") == "a.pptx slide 1" and place(doc, "End.") == "a.pptx slide 2"
+
+
+def test_pptx_symbols_are_readable():
+    def run(font, text):
+        return f'<a:r><a:rPr><a:sym typeface="{font}"/></a:rPr><a:t>{text}</a:t></a:r>'
+
+    doc = read_pptx(sp(run("Wingdings", "\uf0e0") + run("Symbol", " \uf0a3 ") + run("Wingdings", "normal text")))
+    assert "→ ≤ normal text" in doc.text
+    doc = read_pptx(sp(run("Symbol", "\uf061\uf03c\uf062\uf026"), "End."))
+    assert "β" in doc.text and "&" in doc.text and "End." in doc.text
+
+
+def test_pptx_pictures_are_listed_once():
+    background = f"<p:bg><p:bgPr>{fill()}</p:bgPr></p:bg>"
+    assert [x for _, x in read_pptx(sp("One."), sp("Two.", look=fill())).images()] == ["image1.png"]
+    shape = sp("One.", look=fill()).replace("<p:sp>", '<p:sp useBgFill="1">')
+    assert [x for _, x in read_pptx(shape).images()] == ["image1.png"]
+    assert [x for _, x in read_pptx("", "", before=background).images()] == ["image1.png"]
+    assert not list(read_pptx(sp("One.", look=fill("<a:tile/>"))).images())
+
+
+def test_pptx_errors(tmp_path):
+    for body, reason in (
+        (pptx(sp("")), "no text"),
+        (pptx(sp("One."), None), "slide 2 cannot be read"),
+        (pptx(), "no slide list"),
+        (docx(p("x")), "slide"),
+    ):
+        (tmp_path / "a.pptx").write_bytes(body)
+        with pytest.raises(LoadError, match=reason):
+            load([str(tmp_path / "a.pptx")])
+
+
+def test_pptx_unclosed_elements_take_no_time():
+    for tag in ("<a:r>", "<p:sp>", "<p:sp><p:spPr>", "<p:bg>", "<a:blip "):
+        with pytest.raises(ValueError):
+            read_pptx(tag * 100_000)

@@ -22,7 +22,7 @@ class Doc:
     links: list[str] = field(default_factory=list)
     linemap: list[int] | None = None  # source line of each line, for converted documents
     markup: Format = None  # the language of the lines; by default the name tells
-    unit: str = "line"  # what source_line counts: "line", "page" or "section"
+    unit: str = "line"  # what source_line counts: "line", "page", "section" or "slide"
 
     def __post_init__(self):
         if self.markup is None:
@@ -46,11 +46,13 @@ class Doc:
         return self.linemap[line - 1] if self.linemap else line
 
     def place(self, n: int) -> str:
-        """How reports write a source line, a page or a section."""
+        """How reports write a source line, a page, a section or a slide."""
         if self.unit == "line":
             return f"{self.name}:{n}"
         if self.unit == "page":
             return f"{self.name} p. {n}"
+        if self.unit == "slide":
+            return f"{self.name} slide {n}"
         if not n:  # before the first heading
             return self.name
         title = self.markup.plain(self.markup.headings(self.lines)[n - 1][2])

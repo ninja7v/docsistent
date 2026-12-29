@@ -32,7 +32,9 @@ def pdf(body: bytes, kind: str) -> dict:
 def office(body: bytes, kind: str) -> dict:
     import anydoc
     import opendocument
+    import presentation
     import word
+    from archive import MARK
 
     if kind == "docx":
         body = word.prepared(body)
@@ -42,18 +44,22 @@ def office(body: bytes, kind: str) -> dict:
         except ParseError:
             anydoc.to_document(body, kind)  # it may know better what is wrong, such as a password
             raise
+    elif kind == "pptx":
+        body = presentation.prepared(body)
     document = anydoc.to_document(body, kind)
     assets = [x.origin_part.rsplit("/", 1)[-1] for x in document.assets]
-    images = []  # (number of headings before it, name); the Markdown only has their descriptions
-    headings = 0
+    slides = kind == "pptx"
+    images = []  # (number of headings or slides before it, name); the Markdown only has their descriptions
+    section = 0
 
     def look(blocks, top=False):
-        nonlocal headings
+        nonlocal section
         for block in blocks:
             content = block.content or []
+            marked = bool(content) and (content[0].text or "").startswith(MARK)
             # Markdown has no headings in tables, and none without text.
-            shown = top or (content and (content[0].text or "").startswith(opendocument.MARK))
-            headings += bool(block.kind == "heading" and shown and visible(content))
+            heading = block.kind == "heading" and (top or marked) and visible(content)
+            section += marked if slides else heading
             inline(content)
             look(block.blocks or [])
             for item in block.list.items if block.list else []:
@@ -65,7 +71,7 @@ def office(body: bytes, kind: str) -> dict:
     def inline(content):
         for x in content:
             if x.kind == "image" and x.source and x.source.kind == "asset":
-                images.append((headings, assets[x.source.asset_id]))
+                images.append((section, assets[x.source.asset_id]))
             inline(x.content or [])
 
     def visible(content):
@@ -77,6 +83,9 @@ def office(body: bytes, kind: str) -> dict:
     markdown = anydoc.to_markdown_bytes(body, kind)
     if kind == "odt":
         markdown = opendocument.finished(markdown)
+    elif slides:
+        markdown = presentation.finished(markdown, body)
+        images = {name: (slide, name) for slide, name in reversed(images)}.values()  # a logo is on every slide
     return {"markdown": markdown, "images": list(dict.fromkeys(images))}
 
 

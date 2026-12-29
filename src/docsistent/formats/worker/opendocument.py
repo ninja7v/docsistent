@@ -3,12 +3,11 @@
 import re
 import xml.etree.ElementTree as ET
 
-from archive import rewritten
+from archive import MARK, rewritten
 
 URN = "urn:oasis:names:tc:opendocument:xmlns:"
 OFFICE, TEXT, DRAW = (f"{{{URN}{x}:1.0}}" for x in ("office", "text", "drawing"))
 LINK = "{http://www.w3.org/1999/xlink}href"
-MARK = "\U0010fffd"  # before the title of a heading in a list; a character for private use
 
 
 def prepared(body: bytes) -> bytes:

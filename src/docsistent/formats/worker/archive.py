@@ -5,10 +5,22 @@ import zipfile
 from collections.abc import Callable
 from xml.etree.ElementTree import ParseError
 
+MARK = "\U0010fffd"  # for what has to be found again after the conversion; a character for private use
+
 # The limits of anydoc, which refuses what is larger. A small file can unpack to gigabytes.
 MAX_UNPACKED = 512 << 20
 MAX_PART = 128 << 20
 MAX_TAGS = 4_000_000
+
+
+def read(archive: zipfile.ZipFile, part: zipfile.ZipInfo) -> bytes:
+    """Raises ValueError if the part is larger than anydoc allows."""
+    if part.file_size > MAX_PART:
+        raise ValueError("too large")
+    data = archive.read(part)
+    if data.count(b"<") > MAX_TAGS:
+        raise ValueError("too many tags")
+    return data
 
 
 def rewritten(body: bytes, change: Callable[[str, bytes], bytes]) -> bytes:
@@ -22,11 +34,7 @@ def rewritten(body: bytes, change: Callable[[str, bytes], bytes]) -> bytes:
             if sum(x.file_size for x in old.infolist()) > MAX_UNPACKED:
                 return body
             parts = [x for x in old.infolist() if x.filename.endswith(".xml")]
-            if any(x.file_size > MAX_PART for x in parts):
-                return body
-            before = {x: old.read(x) for x in parts}
-            if any(data.count(b"<") > MAX_TAGS for data in before.values()):
-                return body
+            before = {x: read(old, x) for x in parts}
             after = {x: change(x.filename, data) for x, data in before.items()}
             if after == before:
                 return body
