@@ -119,6 +119,7 @@ def _normalise(text: str) -> str:
         ("\u2013", "-"),
         ("\u2014", "-"),
         ("\u00a0", " "),
+        ("\u00ad", ""),  # a place where a word may be divided
     ):
         text = text.replace(a, b)
     return re.sub(r"\s+", " ", text).strip().lower()

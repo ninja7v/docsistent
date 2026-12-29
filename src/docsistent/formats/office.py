@@ -42,3 +42,4 @@ class Office(Format):
 
 
 DOCX = Office("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+ODT = Office("odt", "application/vnd.oasis.opendocument.text")

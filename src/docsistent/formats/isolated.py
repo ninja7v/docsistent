@@ -7,12 +7,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-WORKER = Path(__file__).with_name("worker.py")
+WORKER = Path(__file__).with_name("worker")
 TIMEOUT = 300  # seconds; a PDF of 600 pages takes about 10
 
 
 def convert(kind: str, body: bytes) -> dict:
-    """What worker.py makes of a document. Raises ValueError if it cannot be read."""
+    """What the worker makes of a document. Raises ValueError if it cannot be read."""
     try:
         # -P: a module in the current folder, which may come with the documents, must not be loaded.
         cmd = [sys.executable, "-P", str(WORKER), kind]

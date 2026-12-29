@@ -67,6 +67,9 @@ class Markdown(Format):
             out.add(s)
         return out | {m.lower() for m in re.findall(r"""(?:id|name)=["']([^"']+)["']""", "\n".join(lines))}
 
+    def plain(self, text):
+        return super().plain(text.replace("~~", ""))
+
 
 class PlainText(Markdown):
     suffixes = (".txt",)

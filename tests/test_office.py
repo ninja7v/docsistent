@@ -1,3 +1,4 @@
+import importlib
 import io
 import json
 import zipfile
@@ -5,7 +6,7 @@ import zipfile
 import pytest
 
 from docsistent.document import Doc, locate
-from docsistent.formats import format_of, format_of_response
+from docsistent.formats import format_of, format_of_response, isolated
 from docsistent.load import LoadError, load
 from docsistent.pipeline import Evidence, Finding, Result
 from docsistent.report import FORMATS
@@ -166,3 +167,124 @@ def test_reports_show_sections():
     assert json.loads(FORMATS["json"](r))["units"] == {"a.docx": "section"}
     found = json.loads(FORMATS["sarif"](r))["runs"][0]["results"][0]
     assert found["message"]["text"].startswith('a.docx, section "Setup": ')
+
+
+# --- OpenDocument --------------------------------------------------------
+
+
+def odt(*body, styles="", **files):
+    names = "".join(
+        f' xmlns:{short}="urn:oasis:names:tc:opendocument:xmlns:{long}:1.0"'
+        for short, long in (("office", "office"), ("text", "text"), ("draw", "drawing"), ("table", "table"))
+    )
+    names += ' xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:dc="http://purl.org/dc/elements/1.1/"'
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr("mimetype", "application/vnd.oasis.opendocument.text")
+        z.writestr("Pictures/a.png", b"\x89PNG\r\n\x1a\n")
+        z.writestr(
+            "content.xml",
+            f"<office:document-content{names}><office:automatic-styles>{styles}</office:automatic-styles>"
+            f"<office:body><office:text>{''.join(body)}</office:text></office:body></office:document-content>",
+        )
+    return out.getvalue()
+
+
+def h(text, level=1):
+    return f'<text:h text:outline-level="{level}">{text}</text:h>'
+
+
+def tp(text):
+    return f"<text:p>{text}</text:p>"
+
+
+def frame(link="Pictures/a.png"):
+    return f'<draw:frame><draw:image xlink:href="{link}"/></draw:frame>'
+
+
+def read_odt(*body, **options):
+    c = format_of("a.odt").read(odt(*body, **options))
+    assert len(c.lines) == len(c.linemap)
+    return Doc("a.odt", c.lines, linemap=c.linemap, markup=c.markup, unit=c.unit)
+
+
+def test_odt_places_are_sections():
+    doc = read_odt(tp("Intro text."), h("Setup"), tp("The limit is 5."))
+    assert place(doc, "Intro text.") == "a.odt" and place(doc, "The limit is 5.") == 'a.odt, section "Setup"'
+
+
+def test_odt_comments_do_not_cut_words():
+    note = "<office:annotation><dc:creator>Ann</dc:creator><text:p>Wrong?</text:p></office:annotation>"
+    doc = read_odt(tp(f"{note}The time{note}out is <text:span>30{note}</text:span>{note} seconds."))
+    assert [x for x in doc.lines if x] == ["The timeout is 30 seconds."]
+
+
+def test_odt_tracked_changes_are_read_as_accepted():
+    deleted = "<text:changed-region><text:deletion><text:p>old</text:p></text:deletion></text:changed-region>"
+    doc = read_odt(f"<text:tracked-changes>{deleted}</text:tracked-changes>", tp("The <text:change/>new limit."))
+    assert "old" not in doc.text and locate(doc, "The new limit.")
+
+
+def test_odt_headings_in_lists_are_headings():
+    numbered = '<text:list-level-style-number text:level="1" style:num-prefix="Appendix " style:num-format="A"/>'
+    style = f'<text:list-style style:name="L">{numbered}</text:list-style>'
+    style = style.replace(
+        "<text:list-style ", '<text:list-style xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" '
+    )
+    item = '<text:list text:style-name="L"><text:list-item>{}</text:list-item></text:list>'
+    cell = f"<table:table-row><table:table-cell>{h('In a cell')}</table:table-cell></table:table-row>"
+    cell = f"<table:table>{cell}</table:table>"
+    doc = read_odt(
+        tp(frame()), cell, item.format(h("Schemas")), tp("Text." + frame()), h("Last"), tp("End."), styles=style
+    )
+    assert [title for *_, title in doc.markup.headings(doc.lines)] == ["Appendix A Schemas", "Last"]
+    assert [doc.source_line(n) for n, _ in doc.images()] == [0, 1]
+    assert "\U0010fffd" not in doc.text
+
+
+def test_odt_shapes_and_frames_on_the_page_are_read():
+    box = "<draw:frame><draw:text-box><text:p>In a box.</text:p></draw:text-box></draw:frame>"
+    shape = "<draw:custom-shape><text:p>Yes</text:p></draw:custom-shape>"
+    doc = read_odt(box, frame(), tp(f"Is it so?{shape}{shape}"))
+    assert "In a box." in doc.lines and [x for _, x in doc.images()] == ["a.png"]
+    assert locate(doc, "Is it so? Yes Yes")
+
+
+def test_odt_linked_pictures_are_listed():
+    doc = read_odt(tp("Text." + frame("../img/b.png") + frame("/C:/c.png")))
+    assert [x for _, x in doc.images()] == ["file:///img/b.png", "file:///C:/c.png"]
+
+
+def test_quotes_without_invisible_markup_are_found():
+    assert locate(Doc("a.md", ["The ~~old~~ time\u00adout is 30."]), "The old timeout is 30.")
+
+
+def test_odt_errors(tmp_path):
+    damaged = odt(tp("One.") + "<text:p>Two")
+    for body, reason in (
+        (odt(), "no text"),
+        (damaged, "mismatched tag|ill-formed"),
+        (b"hello", "zip"),
+        (docx(p("x")), "malformed|missing|content.xml"),
+    ):
+        (tmp_path / "a.odt").write_bytes(body)
+        with pytest.raises(LoadError, match=reason):
+            load([str(tmp_path / "a.odt")])
+
+
+def test_odt_numbered_paragraphs_are_read():
+    doc = read_odt(f"<text:numbered-paragraph>{h('One')}</text:numbered-paragraph>", tp("Text."))
+    assert place(doc, "Text.") == 'a.odt, section "One"'
+
+
+@pytest.mark.parametrize(("make", "tag"), [(odt, "<a/>"), (docx, "<w:sym />")])
+def test_oversized_files_are_left_to_the_limits_of_the_library(make, tag, monkeypatch):
+    monkeypatch.syspath_prepend(isolated.WORKER)
+    archive = importlib.import_module("archive")
+    monkeypatch.setattr(archive, "MAX_TAGS", 50)
+    changed = []
+    archive.rewritten(make(tag * 10), lambda name, data: changed.append(name) or data)
+    assert changed
+    changed.clear()
+    body = make(tag * 60)
+    assert archive.rewritten(body, lambda name, data: changed.append(name) or b"") is body and not changed

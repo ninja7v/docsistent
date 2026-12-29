@@ -1,0 +1,89 @@
+"""Reads a document from standard input and writes what it holds as JSON. Run by isolated.py."""
+
+import json
+import sys
+from xml.etree.ElementTree import ParseError
+
+
+def pdf(body: bytes, kind: str) -> dict:
+    from liteparse import LiteParse
+
+    parser = LiteParse(
+        output_format="markdown",
+        ocr_enabled=False,
+        image_mode="placeholder",
+        keep_headers_footers=True,  # it takes similar sentences on two pages for a header and leaves out both
+        include_complexity=True,
+        max_pages=1_000_000,  # it stops after 1000 by default
+        quiet=True,
+    )
+    pages = [
+        {
+            "number": page.page_num,
+            "markdown": page.markdown,
+            "text": " ".join(item.text for item in page.text_items),
+            "scanned": "scanned" in page.complexity.reasons,
+        }
+        for page in parser.parse(body).pages
+    ]
+    return {"pages": pages}
+
+
+def office(body: bytes, kind: str) -> dict:
+    import anydoc
+    import opendocument
+    import word
+
+    if kind == "docx":
+        body = word.prepared(body)
+    elif kind == "odt":
+        try:
+            body = opendocument.prepared(body)
+        except ParseError:
+            anydoc.to_document(body, kind)  # it may know better what is wrong, such as a password
+            raise
+    document = anydoc.to_document(body, kind)
+    assets = [x.origin_part.rsplit("/", 1)[-1] for x in document.assets]
+    images = []  # (number of headings before it, name); the Markdown only has their descriptions
+    headings = 0
+
+    def look(blocks, top=False):
+        nonlocal headings
+        for block in blocks:
+            content = block.content or []
+            # Markdown has no headings in tables, and none without text.
+            shown = top or (content and (content[0].text or "").startswith(opendocument.MARK))
+            headings += bool(block.kind == "heading" and shown and visible(content))
+            inline(content)
+            look(block.blocks or [])
+            for item in block.list.items if block.list else []:
+                look(item.blocks)
+            for row in block.table.grid if block.table else []:
+                for slot in row:
+                    look(slot.cell.blocks if slot.cell else [])
+
+    def inline(content):
+        for x in content:
+            if x.kind == "image" and x.source and x.source.kind == "asset":
+                images.append((headings, assets[x.source.asset_id]))
+            inline(x.content or [])
+
+    def visible(content):
+        return any((x.text or x.alt or "").strip() or visible(x.content or []) for x in content)
+
+    look(document.blocks, top=True)
+    for note in document.notes:
+        look(note.blocks)
+    markdown = anydoc.to_markdown_bytes(body, kind)
+    if kind == "odt":
+        markdown = opendocument.finished(markdown)
+    return {"markdown": markdown, "images": list(dict.fromkeys(images))}
+
+
+if __name__ == "__main__":
+    kind = sys.argv[1]
+    try:
+        answer = (pdf if kind == "pdf" else office)(sys.stdin.buffer.read(), kind)
+    except Exception as e:  # each library has its own
+        answer = {"error": str(e)}
+    sys.stdout.buffer.write(json.dumps(answer).encode())
