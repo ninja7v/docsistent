@@ -211,7 +211,7 @@ def _crawl(
             except ValueError:  # malformed address
                 continue
             if not re.search(
-                r"\.(png|jpe?g|gif|svg|webp|pdf|docx|odt|pptx|zip|gz|js|css|xml|ico)$", nxt, re.IGNORECASE
+                r"\.(png|jpe?g|gif|svg|webp|pdf|docx|odt|pptx|odp|zip|gz|js|css|xml|ico)$", nxt, re.IGNORECASE
             ):
                 seen.add(nxt)
                 queue.append(nxt)

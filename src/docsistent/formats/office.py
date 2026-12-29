@@ -49,3 +49,4 @@ class Office(Format):
 DOCX = Office("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 ODT = Office("odt", "application/vnd.oasis.opendocument.text")
 PPTX = Office("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "slide")
+ODP = Office("odp", "application/vnd.oasis.opendocument.presentation", "slide")

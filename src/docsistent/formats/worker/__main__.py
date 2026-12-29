@@ -33,12 +33,13 @@ def office(body: bytes, kind: str) -> dict:
     import anydoc
     import opendocument
     import presentation
+    import slides
     import word
     from archive import MARK
 
     if kind == "docx":
         body = word.prepared(body)
-    elif kind == "odt":
+    elif kind in ("odt", "odp"):
         try:
             body = opendocument.prepared(body)
         except ParseError:
@@ -48,7 +49,7 @@ def office(body: bytes, kind: str) -> dict:
         body = presentation.prepared(body)
     document = anydoc.to_document(body, kind)
     assets = [x.origin_part.rsplit("/", 1)[-1] for x in document.assets]
-    slides = kind == "pptx"
+    counts_slides = kind in ("pptx", "odp")
     images = []  # (number of headings or slides before it, name); the Markdown only has their descriptions
     section = 0
 
@@ -59,7 +60,7 @@ def office(body: bytes, kind: str) -> dict:
             marked = bool(content) and (content[0].text or "").startswith(MARK)
             # Markdown has no headings in tables, and none without text.
             heading = block.kind == "heading" and (top or marked) and visible(content)
-            section += marked if slides else heading
+            section += marked if counts_slides else heading
             inline(content)
             look(block.blocks or [])
             for item in block.list.items if block.list else []:
@@ -83,8 +84,9 @@ def office(body: bytes, kind: str) -> dict:
     markdown = anydoc.to_markdown_bytes(body, kind)
     if kind == "odt":
         markdown = opendocument.finished(markdown)
-    elif slides:
-        markdown = presentation.finished(markdown, body)
+    elif counts_slides:
+        count = len(presentation.slides(body)) if kind == "pptx" else opendocument.slides(body)
+        markdown = slides.finished(markdown, count)
         images = {name: (slide, name) for slide, name in reversed(images)}.values()  # a logo is on every slide
     return {"markdown": markdown, "images": list(dict.fromkeys(images))}
 

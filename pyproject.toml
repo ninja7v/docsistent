@@ -7,7 +7,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 authors = [{ name = "ninja7v" }]
-keywords = ["documentation", "consistency", "contradictions", "linter", "latex", "pdf", "docx", "odt", "pptx", "llm", "z3"]
+keywords = ["documentation", "consistency", "contradictions", "linter", "latex", "pdf", "docx", "odt", "pptx", "odp", "llm", "z3"]
 dependencies = [
     "z3-solver>=4.13",
     "beautifulsoup4>=4.12",

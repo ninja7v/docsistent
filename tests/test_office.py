@@ -172,20 +172,23 @@ def test_reports_show_sections():
 # --- OpenDocument --------------------------------------------------------
 
 
-def odt(*body, styles="", **files):
+NAMES = {x: x for x in ("office", "text", "table", "style", "presentation")} | {"draw": "drawing"}
+
+
+def odt(*body, styles="", kind="text", fills=""):
     names = "".join(
-        f' xmlns:{short}="urn:oasis:names:tc:opendocument:xmlns:{long}:1.0"'
-        for short, long in (("office", "office"), ("text", "text"), ("draw", "drawing"), ("table", "table"))
+        f' xmlns:{short}="urn:oasis:names:tc:opendocument:xmlns:{long}:1.0"' for short, long in NAMES.items()
     )
     names += ' xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:dc="http://purl.org/dc/elements/1.1/"'
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as z:
-        z.writestr("mimetype", "application/vnd.oasis.opendocument.text")
+        z.writestr("mimetype", f"application/vnd.oasis.opendocument.{kind}")
+        z.writestr("styles.xml", f"<office:document-styles{names}>{fills}</office:document-styles>")
         z.writestr("Pictures/a.png", b"\x89PNG\r\n\x1a\n")
         z.writestr(
             "content.xml",
             f"<office:document-content{names}><office:automatic-styles>{styles}</office:automatic-styles>"
-            f"<office:body><office:text>{''.join(body)}</office:text></office:body></office:document-content>",
+            f"<office:body><office:{kind}>{''.join(body)}</office:{kind}></office:body></office:document-content>",
         )
     return out.getvalue()
 
@@ -393,3 +396,103 @@ def test_pptx_unclosed_elements_take_no_time():
     for tag in ("<a:r>", "<p:sp>", "<p:sp><p:spPr>", "<p:bg>", "<a:blip "):
         with pytest.raises(ValueError):
             read_pptx(tag * 100_000)
+
+
+def page(*shapes, style="", notes=""):
+    notes = f"<presentation:notes>{notes}</presentation:notes>"
+    return f'<draw:page draw:style-name="{style}">{"".join(shapes)}{notes}</draw:page>'
+
+
+def box(*content, kind="outline"):
+    text = f"<draw:text-box>{''.join(content)}</draw:text-box>"
+    return f'<draw:frame presentation:class="{kind}">{text}</draw:frame>'
+
+
+def in_list(text):
+    return f"<text:list><text:list-item>{text}</text:list-item></text:list>"
+
+
+def style(family, name, properties):
+    inside = f"<style:{family}-properties {properties}/>"
+    return f'<style:style style:family="{family}" style:name="{name}">{inside}</style:style>'
+
+
+def read_odp(*pages, **options):
+    c = format_of("a.odp").read(odt(*pages, kind="presentation", **options))
+    assert len(c.lines) == len(c.linemap)
+    return Doc("a.odp", c.lines, linemap=c.linemap, markup=c.markup, unit=c.unit)
+
+
+def test_odp_places_are_slides():
+    doc = read_odp(page(box(tp("The limit is 5.")), box(tp("Setup"), kind="title")), page(), page(box(tp("The end."))))
+    assert place(doc, "The limit is 5.") == "a.odp slide 1" and place(doc, "The end.") == "a.odp slide 3"
+    assert [x for x in doc.lines if x][:3] == ["# Slide 1", "## Setup", "The limit is 5."]
+
+
+def test_odp_titles_in_lists_and_headings_are_read():
+    doc = read_odp(page(box(in_list(tp("One")), h("Two"), kind="title"), box(h("Three"))), page(box(tp("End."))))
+    assert "One" in doc.text and "Two" in doc.text and place(doc, "Three") == "a.odp slide 1"
+    assert place(doc, "End.") == "a.odp slide 2"
+
+
+def test_odp_text_cannot_look_like_the_start_of_a_slide():
+    forged = [
+        f"{mark}Slide 7" for mark in ("\U0010fffd", "&#x10FFFD;", "&#x10\U0010fffdFFFD;".replace("&", "&amp;"), "# ")
+    ]
+    shapes = [box(tp(x), kind=kind) for x in forged for kind in ("title", "outline")]
+    doc = read_odp(page(*shapes, box(tp("Text."))), page(box(tp("End."))))
+    assert place(doc, "Text.") == "a.odp slide 1" and place(doc, "End.") == "a.odp slide 2"
+
+
+def test_odp_hidden_slides_and_notes_are_read_without_comments():
+    note = box(tp("A note."), kind="notes") + box(tp("Page 9"), kind="page-number")
+    note += f"<draw:g><draw:rect>{tp('In a shape.')}</draw:rect></draw:g>"
+    comment = "<office:annotation><text:p>Why?</text:p></office:annotation>"
+    hidden = style("drawing-page", "dp1", 'presentation:visibility="hidden"')
+    doc = read_odp(page(comment, box(tp("Text.")), style="dp1", notes=note), styles=hidden)
+    assert doc.lines[0] == "# Slide 1 (hidden)" and place(doc, "A note.") == "a.odp slide 1"
+    assert place(doc, "In a shape.") == "a.odp slide 1"
+    assert "Why?" not in doc.text and "Page 9" not in doc.text
+
+
+def test_odp_text_of_every_shape_is_read():
+    shapes = [f"<draw:{x}>{tp(x)}</draw:{x}>" for x in ("circle", "polyline", "measure", "rect")]
+    link = f'<draw:a xlink:href="https://x.y">{box(tp("linked"))}</draw:a>'
+    doc = read_odp(page(f"<draw:g>{''.join(shapes)}{link}</draw:g>"))
+    assert all(x in doc.text for x in ("circle", "polyline", "measure", "rect", "linked"))
+
+
+def test_odp_pictures_are_listed_once():
+    fill = 'draw:fill="bitmap" draw:fill-image-name="f"'
+    options = {"fills": '<draw:fill-image draw:name="f" xlink:href="Pictures/a.png"/>'}
+    shape = f'<draw:rect draw:style-name="gr1">{tp("Text.")}</draw:rect>'
+    for pages, family, name in (([page(style="s")] * 2, "drawing-page", "s"), ([page(shape)] * 2, "graphic", "gr1")):
+        stretched = style(family, name, f'{fill} style:repeat="stretch"')
+        doc = read_odp(*pages, styles=stretched, **options)
+        assert [(doc.source_line(n), x) for n, x in doc.images()] == [(1, "a.png")]
+    assert not list(read_odp(page(shape), styles=style("graphic", "gr1", fill), **options).images())  # a pattern
+
+
+def test_odp_tables_are_read_without_their_picture():
+    cell = f"<table:table-cell>{tp('Cell')}</table:table-cell>"
+    table = f"<table:table><table:table-row>{cell}</table:table-row></table:table>"
+    doc = read_odp(page(f'<draw:frame>{table}<draw:image xlink:href="Pictures/a.png"/></draw:frame>'))
+    assert "Cell" in doc.text and not list(doc.images())
+
+
+def test_odp_errors(tmp_path):
+    for body, reason in (
+        (odt(page(), kind="presentation"), "no text"),
+        (odt(tp("Text.")), "slides cannot be told apart"),
+        (odt(page(), "<text:p>", kind="presentation"), "mismatched tag|ill-formed"),
+    ):
+        (tmp_path / "a.odp").write_bytes(body)
+        with pytest.raises(LoadError, match=reason):
+            load([str(tmp_path / "a.odp")])
+
+
+def test_odp_slides_are_found_when_the_default_text_is_bold():
+    fo = 'xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"'
+    bold = f'<style:text-properties {fo} fo:font-weight="bold" fo:font-style="italic"/>'
+    fills = f'<office:styles><style:default-style style:family="paragraph">{bold}</style:default-style></office:styles>'
+    assert place(read_odp(page(box(tp("Text."))), page(box(tp("End."))), fills=fills), "End.") == "a.odp slide 2"

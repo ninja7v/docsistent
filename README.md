@@ -27,10 +27,10 @@ docsistent docs/ --exclude "changelog*"             # leave files or folders out
 docsistent docs/ --format md -o report.md           # also: json, sarif
 ```
 
-It reads Markdown, reStructuredText, AsciiDoc, LaTeX, PDF, Word (`.docx`), LibreOffice Writer (`.odt`), PowerPoint (`.pptx`), plain text and HTML.
+It reads Markdown, reStructuredText, AsciiDoc, LaTeX, PDF, Word (`.docx`), LibreOffice Writer (`.odt`), PowerPoint (`.pptx`), LibreOffice Impress (`.odp`), plain text and HTML.
 A LaTeX file is read together with the files it includes, and without its comments.
-In a PDF, the reports give pages instead of lines, and in a Word or LibreOffice document sections, and in a presentation slides.
-Running headers and footers are left out, and so are comments in Word, LibreOffice and PowerPoint; tracked changes are read as if accepted.
+In a PDF, the reports give pages instead of lines, in a Word or LibreOffice Writer document sections, and in a presentation slides.
+Running headers and footers are left out, and so are comments in Word, LibreOffice and PowerPoint files; tracked changes are read as if accepted.
 Speaker notes and hidden slides are read.
 A PDF next to a file with the same name in another format is taken for its export, and left out unless you name it.
 Other file types are refused.

@@ -1,4 +1,4 @@
-"""What anydoc leaves out of presentations: where a slide starts, and some symbols and pictures."""
+"""What anydoc leaves out of PowerPoint presentations."""
 
 import io
 import posixpath
@@ -9,6 +9,7 @@ from collections.abc import Callable
 from xml.sax.saxutils import escape
 
 from archive import MARK, read, rewritten
+from slides import start
 from symbols import character
 
 NAMES = (
@@ -25,7 +26,7 @@ PICTURE = b'<p:pic %s><p:blipFill><a:blip r:embed="%s"/></p:blipFill></p:pic>'
 
 
 def prepared(body: bytes) -> bytes:
-    numbers = {name: n for n, name in enumerate(_slides(body), 1)}
+    numbers = {name: n for n, name in enumerate(slides(body), 1)}
 
     def change(name: str, data: bytes) -> bytes:
         data = re.sub(OWN_MARK, b" ", data)  # the text of a slide must not look like the start of one
@@ -34,14 +35,13 @@ def prepared(body: bytes) -> bytes:
         data = _each(b"a:r", data, _with_symbols)
         data = _each(b"p:sp", data, lambda shape: shape + _filling(shape, b"p:spPr"))
         hidden = re.search(rb"<p:sld\b[^<>]*\sshow=\"(?:0|false)\"", data)
-        title = f"{MARK}Slide {numbers[name]}{' (hidden)' if hidden else ''}".encode()
-        start = START % (NAMES, title) + _filling(data, b"p:bg")
-        return re.sub(rb"<p:spTree\b[^<>]*(?<!/)>", lambda m: m[0] + start, data, count=1)
+        first = START % (NAMES, start(numbers[name], bool(hidden)).encode()) + _filling(data, b"p:bg")
+        return re.sub(rb"<p:spTree\b[^<>]*(?<!/)>", lambda m: m[0] + first, data, count=1)
 
     return rewritten(body, change)
 
 
-def _slides(body: bytes) -> list[str]:
+def slides(body: bytes) -> list[str]:
     """The parts with the slides, in order."""
     try:
         with zipfile.ZipFile(io.BytesIO(body)) as z:
@@ -83,18 +83,3 @@ def _filling(element: bytes, look: bytes) -> bytes:
     inside = element.partition(b"<%s" % look)[2].partition(b"</%s>" % look)[0]
     picture = b"<a:tile" not in inside and re.search(rb'<a:blip\b[^<>]*\sr:embed="([^"<>]*)"', inside)
     return PICTURE % (NAMES, picture[1]) if picture else b""
-
-
-def finished(markdown: str, body: bytes) -> str:
-    """With a heading at the start of each slide, above its title. Raises ValueError if a slide is missing."""
-    lines = markdown.split("\n")
-    starts = [i for i, x in enumerate(lines) if x.startswith(MARK)]
-    for i in starts:
-        lines[i] = f"# {lines[i][1:]}"
-    found = [lines[i].split()[2] for i in starts]
-    expected = [str(n) for n in range(1, len(_slides(body)) + 1)]
-    if missing := sorted(set(expected) - set(found), key=int):
-        raise ValueError(f"slide {missing[0]} cannot be read")
-    if not found or found != expected:
-        raise ValueError("its slides cannot be told apart")
-    return "\n".join(lines)
