@@ -393,3 +393,25 @@ def test_batch_size_can_be_lowered_for_small_models():
     docs = [Doc(f"d{i}.md", ["x" * 90] * 4) for i in range(6)]
     Checker(llm, max_batches=99, batch_chars=1000).run(docs)
     assert llm.seen.count(P.READ) > 1
+
+
+def test_reports_for_people_have_icons_and_the_others_do_not():
+    def finding(verdict, severity, **kw):
+        return Finding(
+            [Evidence("a.md", 1, 1, "x")], {"reader"}, "", verdict=verdict, severity=severity, title="T", **kw
+        )
+
+    docs = [Doc("a.md", ["x"])]
+    found = [
+        finding("contradiction", "high", proved=True, kind="conflict"),
+        finding("gap", "medium", proved=True, kind="overlap"),
+        finding("ambiguous", "low"),
+    ]
+    text = FORMATS["text"](Result(docs, findings=found))
+    assert "❌ CONTRADICTION [🔴 high] T" in text and "🧩 GAP [🟠 medium]" in text and "❓ AMBIGUOUS [🟡 low]" in text
+    assert text.count("✅ Basis") == 1 and text.count("👀 Basis") == 2  # weak support is not a check mark
+    assert "✅ 1 documents" not in text
+    assert "❌ **Contradiction**, 🔴 high severity" in FORMATS["md"](Result(docs, findings=found))
+    assert all(FORMATS[x](Result(docs, findings=found)).isascii() for x in ("json", "sarif"))
+    assert "✅ 1 documents" in FORMATS["text"](Result(docs))
+    assert "✅" not in FORMATS["text"](Result(docs, warnings=["incomplete"]))

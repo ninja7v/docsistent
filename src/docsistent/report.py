@@ -11,6 +11,23 @@ from urllib.parse import quote
 from .links import checkable
 from .pipeline import Finding, Result
 
+# Only in the reports for people; JSON and SARIF stay plain.
+VERDICT_ICONS = {"contradiction": "❌", "gap": "🧩", "ambiguous": "❓"}
+SEVERITY_ICONS = {"high": "🔴", "medium": "🟠", "low": "🟡"}
+
+
+def icons(f: Finding) -> tuple[str, str]:
+    return VERDICT_ICONS.get(f.verdict, "•"), SEVERITY_ICONS.get(f.severity, "⚪")
+
+
+def basis_icon(f: Finding) -> str:
+    """A check mark only for real support: weak support still needs a look."""
+    return "✅" if f.proved and f.kind != "overlap" else "👀"
+
+
+def summary_icon(r: Result) -> str:
+    return "📊" if r.findings or r.links or r.warnings else "✅"
+
 
 def basis(f: Finding) -> str:
     raised = {"reader": "found by reading", "solver": "found by solver search"}
@@ -61,18 +78,19 @@ CAVEAT = "An empty report does not prove the documentation correct: contradictio
 def text(r: Result, verbose: bool = False) -> str:
     out = []
     for f in r.findings:
-        out.append(f"{f.verdict.upper()} [{f.severity}] {f.title}")
+        verdict, severity = icons(f)
+        out.append(f"{verdict} {f.verdict.upper()} [{severity} {f.severity}] {f.title}")
         for e in f.evidence:
-            out.append(f'  {r.place(e.doc, e.line)}  "{" ".join(e.quote.split())}"')
+            out.append(f'  📄 {r.place(e.doc, e.line)}  "{" ".join(e.quote.split())}"')
             if verbose:
                 out += [f"      {x}" for x in e.rules]
-        out.append(f"  {f.explanation}")
+        out.append(f"  💬 {f.explanation}")
         if f.scenario:
-            out.append("  Example case: " + ", ".join(f"{k} = {v}" for k, v in f.scenario.items()))
-        out.append(f"  Fix: {f.suggestion}")
-        out.append(f"  Basis: {basis(f)}\n")
+            out.append("  🔎 Example case: " + ", ".join(f"{k} = {v}" for k, v in f.scenario.items()))
+        out.append(f"  🔧 Fix: {f.suggestion}")
+        out.append(f"  {basis_icon(f)} Basis: {basis(f)}\n")
     for b in r.links:
-        out.append(f"BROKEN LINK {r.place(b.doc, b.line)}  {b.target} ({b.reason})")
+        out.append(f"🔗 BROKEN LINK {r.place(b.doc, b.line)}  {b.target} ({b.reason})")
     if r.links:
         out.append("")
     if verbose and r.dismissed:
@@ -85,38 +103,40 @@ def text(r: Result, verbose: bool = False) -> str:
         out += [f"  {x}" for x in accepted(r)] + [""]
     if r.images:
         shown = r.images if verbose else r.images[:10]
-        out.append(f"{unread(r)}:")
+        out.append(f"🖼️ {unread(r)}:")
         out += [f"  {r.place(doc, line)}  {target}" for doc, line, target in shown]
         if len(shown) < len(r.images):
             out.append(f"  and {len(r.images) - len(shown)} more (-v shows all)")
         out.append("")
-    out += [f"warning: {w}" for w in r.warnings]
-    out += [summary(r)] + ([] if r.links_only else [CAVEAT])
+    out += [f"⚠️ warning: {w}" for w in r.warnings]
+    out += [f"{summary_icon(r)} {summary(r)}"] + ([] if r.links_only else [CAVEAT])
     # Quotes come from the documents, which must not be able to control the terminal.
     return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", "\n".join(out))
 
 
 def markdown(r: Result, verbose: bool = False) -> str:
-    out = ["# Documentation consistency report", "", summary(r) + ".", ""]
+    out = ["# Documentation consistency report", "", f"{summary_icon(r)} {summary(r)}.", ""]
     out += [] if r.links_only else [f"_{CAVEAT}_", ""]
-    out += [f"> Warning: {w}\n" for w in r.warnings]
+    out += [f"> ⚠️ Warning: {w}\n" for w in r.warnings]
     for i, f in enumerate(r.findings, 1):
-        out += [f"## {i}. {f.title}", "", f"**{f.verdict.capitalize()}**, {f.severity} severity", ""]
+        verdict, severity = icons(f)
+        out += [f"## {i}. {f.title}", ""]
+        out += [f"{verdict} **{f.verdict.capitalize()}**, {severity} {f.severity} severity", ""]
         for e in f.evidence:
             quote = " ".join(e.quote.split()).replace("`", "'")
-            out.append(f'- `{r.place(e.doc, e.line)}`: "{quote}"')
-        out += ["", f.explanation, ""]
+            out.append(f'- 📄 `{r.place(e.doc, e.line)}`: "{quote}"')
+        out += ["", f"💬 {f.explanation}", ""]
         if f.scenario:
-            out += ["Example case: " + ", ".join(f"`{k} = {v}`" for k, v in f.scenario.items()), ""]
-        out += [f"**Fix:** {f.suggestion}", "", f"**Basis:** {basis(f)}", ""]
+            out += ["🔎 Example case: " + ", ".join(f"`{k} = {v}`" for k, v in f.scenario.items()), ""]
+        out += [f"🔧 **Fix:** {f.suggestion}", "", f"{basis_icon(f)} **Basis:** {basis(f)}", ""]
         rules = [x for e in f.evidence for x in e.rules]
         if rules:
             out += ["<details><summary>Logic used</summary>", "", "```", *rules, "```", "", "</details>", ""]
     if r.links:
-        out += ["## Broken links", ""]
+        out += ["## 🔗 Broken links", ""]
         out += [f"- `{r.place(b.doc, b.line)}`: `{b.target}` ({b.reason})" for b in r.links] + [""]
     if r.images:
-        out += ["## Images not checked", "", f"{unread(r)}. Compare the important ones by hand.", ""]
+        out += ["## 🖼️ Images not checked", "", f"{unread(r)}. Compare the important ones by hand.", ""]
         out += [f"- `{r.place(doc, line)}`: `{target}`" for doc, line, target in r.images] + [""]
     if verbose and r.dismissed:
         out += ["## Dismissed suspicions", ""]
