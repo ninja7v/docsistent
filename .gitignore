@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.docsistent/
+.pytest_cache/
+.ruff_cache/
+dist/
+bench/real/
+bench/work/
+bench/*.txt

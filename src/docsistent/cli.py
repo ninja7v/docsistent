@@ -1,0 +1,266 @@
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+import traceback
+from pathlib import Path
+
+from . import __version__
+from .baseline import Baseline, BaselineError
+from .config import ConfigError, options
+from .links import check_links, check_urls
+from .llm import BACKENDS, DEFAULT_MODEL, LLM, LLMError, Unavailable
+from .load import Doc, LoadError, load
+from .pipeline import READ_CHARS, Checker, Result, TooLarge, chars
+from .report import FORMATS
+from .safe import clean
+
+CACHE = Path(".docsistent/cache")
+
+EPILOG = """Exit codes: 0 nothing at or above --fail-on, 1 findings, 2 could not run or incomplete.
+Document text is sent to the chosen backend. Without --backend that is Claude, never another provider."""
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="docsistent",
+        epilog=EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Find contradictions and gaps in documentation.",
+    )
+    p.add_argument("sources", nargs="+", help="files, folders or URLs; all are checked against each other")
+    p.add_argument("--version", action="version", version=f"docsistent {__version__}")
+    p.add_argument(
+        "--crawl",
+        type=int,
+        default=1,
+        metavar="N",
+        help="for a URL, also follow links to pages in the same folder or deeper, up to N pages",
+    )
+    p.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="PATTERN",
+        help="leave out matching files and folders, such as 'changelog*' or 'old/*'; can be repeated",
+    )
+    p.add_argument(
+        "--gitignore", action=argparse.BooleanOptionalAction, default=True, help="leave out files that Git ignores"
+    )
+    p.add_argument(
+        "--dry-run", action="store_true", help="only show what would be read and roughly what it costs, without AI"
+    )
+    p.add_argument("--baseline", type=Path, metavar="FILE", help="do not report the findings accepted in this file")
+    p.add_argument(
+        "--update-baseline", action="store_true", help="accept everything found now by adding it to the --baseline file"
+    )
+    p.add_argument(
+        "--check-urls",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="also request the web addresses that local files link to",
+    )
+    p.add_argument(
+        "--mode",
+        choices=["standard", "deep", "links"],
+        default="standard",
+        help="deep also searches every extracted claim with the solver (often 10x the cost); "
+        "links only checks links, without AI",
+    )
+    p.add_argument("--passes", type=int, default=1, help="independent reading passes; more find more")
+    p.add_argument(
+        "--max-batches",
+        type=int,
+        default=10,
+        metavar="N",
+        help="refuse to start if reading needs more large calls than this (default 10)",
+    )
+    p.add_argument("--format", choices=list(FORMATS), default="text")
+    p.add_argument("-o", "--output", type=Path, help="write the report here instead of the terminal")
+    p.add_argument("--smt-dir", type=Path, help="save an SMT-LIB file per solver finding, to replay in any solver")
+    p.add_argument(
+        "--fail-on",
+        choices=["contradiction", "gap", "ambiguous", "never"],
+        help="least serious verdict that makes the exit code 1; broken links count as gaps "
+        "(default: contradiction, or gap with --mode links)",
+    )
+    p.add_argument(
+        "--backend",
+        choices=BACKENDS,
+        default="auto",
+        metavar="NAME",
+        help=f"who reads the documents: {', '.join(BACKENDS)}. "
+        "api is the Claude API, cli is Claude Code, auto is whichever of these two is set up",
+    )
+    p.add_argument("--model", help=f"model name; for Claude the default is {DEFAULT_MODEL}, for other agents their own")
+    p.add_argument("--base-url", metavar="URL", help="address of an OpenAI-compatible API, up to and including /v1")
+    p.add_argument(
+        "--batch-chars",
+        type=int,
+        default=READ_CHARS,
+        metavar="N",
+        help=f"characters read at once (default {READ_CHARS}); lower it for models with a small context",
+    )
+    p.add_argument("--workers", type=int, default=6)
+    p.add_argument("--no-cache", action="store_true", help="ignore answers saved in .docsistent/cache")
+    p.add_argument("-v", "--verbose", action="store_true", help="show the logic and the dismissed suspicions")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    for s in (sys.stdout, sys.stderr):
+        s.reconfigure(encoding="utf-8", errors="replace")
+    try:
+        shared = options()
+    except ConfigError as e:
+        print(clean(f"docsistent: error: {e}"), file=sys.stderr)
+        return 2
+    a = parser().parse_args(shared + argv)
+    if a.update_baseline and not a.baseline:
+        parser().error("--update-baseline needs --baseline FILE")
+    if shared:
+        print(f"docsistent: options from pyproject.toml: {clean(' '.join(shared))}", file=sys.stderr)
+    try:
+        return _run(a)
+    except Exception:  # Python would exit with 1, which means "findings" here
+        traceback.print_exc()
+        return 2
+
+
+def _preview(docs: list[Doc], a: argparse.Namespace) -> str:
+    out = [f"{len(d.text):>12,}  {d.name}" for d in docs]
+    out.append(f"{sum(len(d.text) for d in docs):>12,}  characters in {len(docs)} documents")
+    if a.mode == "links":
+        return "\n".join([*out, "", "Checking links makes no model calls."])
+    passes = max(1, a.passes)
+    batches = Checker(None, batch_chars=max(2000, a.batch_chars)).batches(docs)
+    calls, sent = len(batches) * passes, sum(chars(c) for b in batches for c in b) * passes
+    out += ["", f"Reading: {calls} large call{'s' * (calls != 1)}, {sent:,} characters in total."]
+    if calls > a.max_batches:
+        out.append(f"That is over the limit of {a.max_batches}, so the check would be refused. See --max-batches.")
+    out.append(
+        "Judging and proving add smaller calls for every suspicion"
+        + (", and deep mode many more for every claim." if a.mode == "deep" else ".")
+    )
+    if a.backend in ("auto", "api", "cli") and a.model in (None, DEFAULT_MODEL) and a.mode == "standard":
+        # A line through the three benchmark runs in the README, which had 9 or 10 errors each.
+        out.append(
+            f"Very rough cost: ${0.8 + 0.43 * sent / 100_000:.2f} at API list prices, judging by the benchmark runs. "
+            "It depends on how much is found."
+        )
+    else:
+        out.append("There are no measurements to estimate a cost from for these options.")
+    return "\n".join([*out, "Answers that are already cached cost nothing."])
+
+
+def _run(a: argparse.Namespace) -> int:
+    fail_on = a.fail_on or ("gap" if a.mode == "links" else "contradiction")
+
+    def log(m):
+        print(clean(f"docsistent: {m}"), file=sys.stderr, flush=True)
+
+    start = time.time()
+    output = a.output.resolve() if a.output else None
+    if output and any(Path(s).resolve() == output for s in a.sources if "://" not in s and Path(s).is_file()):
+        print("docsistent: error: --output would overwrite a document that is being checked", file=sys.stderr)
+        return 2
+    baseline = None
+    if a.baseline:
+        try:
+            baseline = Baseline() if a.update_baseline and not a.baseline.exists() else Baseline.read(a.baseline)
+        except BaselineError as e:
+            print(clean(f"docsistent: error: {e}"), file=sys.stderr)
+            return 2
+    try:  # find out before paying for the answers
+        if a.smt_dir and not a.dry_run:
+            a.smt_dir.mkdir(parents=True, exist_ok=True)
+        if a.update_baseline and not a.dry_run:
+            a.baseline.parent.mkdir(parents=True, exist_ok=True)
+            if not a.baseline.exists():
+                baseline.write(a.baseline)
+            a.baseline.open("a", encoding="utf-8").close()
+        if a.output and not a.dry_run:
+            a.output.parent.mkdir(parents=True, exist_ok=True)
+            a.output.open("a", encoding="utf-8").close()
+    except OSError as e:
+        print(f"docsistent: error: cannot write the output: {e}", file=sys.stderr)
+        return 2
+    missing: list[str] = []
+    try:
+        docs = load(a.sources, max(1, a.crawl), missing, log, a.exclude, a.gitignore)
+        docs = [d for d in docs if not (output and d.path and d.path.resolve() == output)]  # an earlier report
+        if not docs:
+            raise LoadError("there is nothing to check except the report itself")
+        if a.crawl > 1 and len(docs) == 1 and docs[0].url:
+            log("the crawl found no further pages; start from a page higher up, such as the table of contents")
+        log(f"{len(docs)} documents, {sum(len(d.text) for d in docs):,} characters")
+        if a.dry_run:
+            print(clean(_preview(docs, a)))
+            for w in missing:
+                log(f"warning: {w}")
+            return 0
+        if a.mode == "links":
+            res = Result(docs, links=check_links(docs), links_only=True)
+        else:
+            llm = LLM(a.backend, a.model, None if a.no_cache else CACHE, a.base_url)
+            res = Checker(
+                llm, a.mode, max(1, a.passes), max(1, a.workers), a.max_batches, log, max(2000, a.batch_chars)
+            ).run(docs)
+            res.stats |= {
+                "calls": llm.calls,
+                "cached_calls": llm.cached,
+                "seconds": round(time.time() - start),
+                "backend": llm.backend,
+                "model": llm.model or "default",
+                "tokens": llm.tokens,
+                "cost_by_stage": {k: round(v, 2) for k, v in llm.stage_cost.items()},
+            }
+            spent = f", ${llm.cost:.2f} at API list prices" if llm.cost else ""
+            if any(llm.tokens):
+                spent = f", {llm.tokens[0]:,} tokens read and {llm.tokens[1]:,} written"
+            log(f"{llm.calls} model calls, {llm.cached} from cache, {res.stats['seconds']} s{spent}")
+    except Unavailable as e:
+        print(clean(f"docsistent: error: {e}"), file=sys.stderr)
+        if not a.no_cache:
+            print("Finished answers are cached; run the same command again to resume.", file=sys.stderr)
+        return 2
+    except (LoadError, LLMError, TooLarge) as e:
+        print(clean(f"docsistent: error: {e}"), file=sys.stderr)
+        return 2
+    res.warnings = missing + res.warnings
+    if a.check_urls:
+        res.links += check_urls(docs, log)
+    if baseline:
+        baseline.apply(res)
+        if a.update_baseline:
+            baseline.update(res)
+            baseline.write(a.baseline)
+            log(f"{len(res.findings) + len(res.links)} new findings and broken links accepted in {a.baseline}")
+    if a.smt_dir:
+        for i, f in enumerate(res.findings, 1):
+            if f.proved and f.smt2:
+                (a.smt_dir / f"finding-{i}.smt2").write_text(f.smt2, encoding="utf-8")
+    report = FORMATS[a.format](res, a.verbose)
+    if a.output:
+        a.output.write_text(report, encoding="utf-8")
+        log(f"report written to {a.output}")
+    else:
+        print(report)
+    if a.output or a.format != "text":
+        for w in res.warnings:
+            log(f"warning: {w}")
+    order = ["contradiction", "gap", "ambiguous"]
+    if fail_on == "never":
+        return 0
+    serious = order[: order.index(fail_on) + 1]
+    if a.update_baseline:  # what is reported has just been accepted
+        return 2 if res.warnings else 0
+    if any(f.verdict in serious for f in res.findings) or (res.links and "gap" in serious):
+        return 1
+    return 2 if res.warnings else 0  # an incomplete check must not look like a pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())

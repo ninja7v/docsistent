@@ -1,0 +1,247 @@
+"""Structured-output calls to a language model, with a disk cache. Claude is called here, others in agents and chat."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import tempfile
+import threading
+from pathlib import Path
+
+from . import agents, chat
+from .errors import LLMError, Unavailable
+from .safe import which
+
+DEFAULT_MODEL = "claude-opus-5-6"
+AT = "\uff20"  # a wide @, which models read as @ and programs do not
+BACKENDS = ("auto", "api", "cli", *agents.AGENTS, *chat.PROVIDERS)
+
+
+def obj(**props) -> dict:
+    """JSON schema for an object with exactly these required properties."""
+    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+
+
+def arr(items: dict) -> dict:
+    return {"type": "array", "items": items}
+
+
+STR, INT, BOOL = {"type": "string"}, {"type": "integer"}, {"type": "boolean"}
+
+
+def fits(data, schema: dict) -> bool:
+    """Whether data matches a schema made of the pieces above."""
+    if "enum" in schema:
+        return data in schema["enum"]
+    kind = schema["type"]
+    if kind == "object":
+        props = schema["properties"]
+        return isinstance(data, dict) and data.keys() == props.keys() and all(fits(data[k], props[k]) for k in props)
+    if kind == "array":
+        return isinstance(data, list) and all(fits(x, schema["items"]) for x in data)
+    if kind == "integer":
+        return isinstance(data, int) and not isinstance(data, bool)
+    return isinstance(data, {"string": str, "boolean": bool}[kind])
+
+
+def parse(answer: str | dict, schema: dict) -> dict:
+    """Read the JSON answer of a model that was only asked for JSON, and may have put a code fence around it."""
+    if isinstance(answer, str):
+        try:
+            answer = json.loads(answer[answer.index("{") : answer.rindex("}") + 1])
+        except ValueError as e:
+            raise LLMError(f"the model did not answer with JSON: {answer.strip()[:200]!r}") from e
+    if not fits(answer, schema):
+        raise LLMError(f"the model's answer does not have the requested form: {str(answer)[:200]}")
+    return answer
+
+
+class LLM:
+    def __init__(
+        self, backend: str = "auto", model: str | None = None, cache: Path | None = None, base_url: str | None = None
+    ):
+        if model and model.startswith("-"):  # would be read as an option of the program that is called
+            raise LLMError(f"unexpected characters in the model name {model!r}")
+        if backend == "auto":
+            has_key = os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")
+            backend = "api" if has_key else "cli"
+            # Another provider is used only when asked for: this decides who gets to see the documents.
+        claude = backend in ("api", "cli")
+        self.backend, self.model, self.cache = backend, model or (DEFAULT_MODEL if claude else None), cache
+        self.base_url = base_url
+        self.tokens = [0, 0]  # read and written; only the chat APIs report them
+        self.calls = self.cached = 0
+        self.cost = 0.0  # list price; only the CLI backend reports it
+        self.stage_cost: dict[str, float] = {}
+        self._lock = threading.Lock()
+        if base_url and backend not in chat.PROVIDERS:
+            raise LLMError(f"--base-url does not work with --backend {backend}")
+        if backend in chat.PROVIDERS:
+            chat.check(backend, model, base_url)
+        elif backend in agents.AGENTS:
+            self._exe = agents.find(backend, model)
+        elif backend == "api":
+            try:
+                import anthropic
+            except ImportError as e:
+                raise LLMError(
+                    "the API backend needs the 'anthropic' package: install docsistent with its 'api' extra"
+                ) from e
+            self._client = anthropic.Anthropic()
+        else:
+            self._exe = which("claude")
+            if not self._exe:
+                raise LLMError(
+                    "no Claude access: set ANTHROPIC_API_KEY, or install Claude Code and log in. "
+                    "To use another provider, choose it with --backend"
+                )
+            if self._exe.lower().endswith((".cmd", ".bat")):
+                # cmd.exe would mangle the JSON and prompts passed as arguments.
+                raise LLMError(
+                    "the npm version of 'claude' cannot be used on Windows; "
+                    "install the native version or use the API backend"
+                )
+
+    def ask(self, system: str, prompt: str, schema: dict, effort: str = "medium", stage: str = "") -> dict:
+        parts = [self.model, effort, system, prompt, schema]
+        if self.backend not in ("api", "cli"):
+            parts += [self.backend, self.base_url]
+        key = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+        file = self.cache / f"{key}.json" if self.cache else None
+        if file and file.exists():
+            try:
+                data = json.loads(file.read_text(encoding="utf-8"))
+                with self._lock:
+                    self.cached += 1
+                return data
+            except ValueError:
+                pass
+        call = {"api": self._api, "cli": self._cli}.get(self.backend, self._other)
+        for attempt in (1, 2):
+            try:
+                if self.backend in ("api", *chat.PROVIDERS):
+                    data = call(system, prompt, schema, effort, stage)
+                else:
+                    # Claude Code, Grok Build, Copilot and Hermes replace @path in a prompt by that file, even with
+                    # all tools off, so a document could send any local file to the provider.
+                    data = call(system, prompt.replace("@", AT), schema, effort, stage)
+                    data = json.loads(json.dumps(data, ensure_ascii=False).replace(AT, "@"))
+                break
+            except LLMError as e:
+                if attempt == 2 or isinstance(e, Unavailable):
+                    raise
+        with self._lock:
+            self.calls += 1
+        if file:
+            file.parent.mkdir(parents=True, exist_ok=True)
+            (file.parent / ".gitignore").write_text("*\n")  # answers quote the documents
+            tmp = file.with_suffix(f".{threading.get_ident()}.tmp")
+            tmp.write_text(json.dumps(data), encoding="utf-8")
+            tmp.replace(file)
+        return data
+
+    def _other(self, system, prompt, schema, effort, stage) -> dict:
+        source = agents.AGENTS.get(self.backend) or chat.PROVIDERS[self.backend]
+        if not source.enforces_schema:
+            system += (
+                "\n\nAnswer with one JSON object and nothing else. It must match this JSON schema:\n"
+                f"{json.dumps(schema)}"
+            )
+        if self.backend in agents.AGENTS:
+            return parse(agents.call(self.backend, self._exe, self.model, system, prompt, schema, effort), schema)
+        text, usage = chat.call(self.backend, self.base_url, self.model, system, prompt, schema)
+        with self._lock:
+            self.tokens[0] += usage.get("prompt_tokens") or 0
+            self.tokens[1] += usage.get("completion_tokens") or 0
+        return parse(text, schema)
+
+    def _api(self, system, prompt, schema, effort, stage) -> dict:
+        import anthropic
+
+        try:
+            with self._client.beta.messages.stream(
+                model=self.model,
+                max_tokens=64000,
+                system=system,
+                messages=[{"role": "user", "content": prompt}],
+                output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
+                betas=["server-side-fallback-2026-07-01"],
+                fallbacks="default",
+            ) as stream:
+                msg = stream.get_final_message()
+        except TypeError as e:  # the SDK reports missing credentials this way
+            raise Unavailable(f"Claude API client error: {e}") from e
+        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as e:
+            raise Unavailable(f"Claude API refused the credentials: {e.message}") from e
+        except anthropic.APIStatusError as e:
+            if e.status_code == 402 or "credit balance" in str(e.message).lower():
+                raise Unavailable(f"Claude API: out of credit ({e.message})") from e
+            raise LLMError(f"Claude API error {e.status_code}: {e.message}") from e
+        except anthropic.APIConnectionError as e:
+            raise LLMError(f"cannot reach the Claude API: {e}") from e
+        if msg.stop_reason != "end_turn":
+            raise LLMError(f"no usable answer (stop reason: {msg.stop_reason})")
+        texts = [b.text for b in msg.content if b.type == "text"]
+        # After a fallback, the second model either starts again or continues the first one's text.
+        for answer in (texts[-1] if texts else "", "".join(texts)):
+            try:
+                data = json.loads(answer)
+            except ValueError:
+                continue
+            if isinstance(data, dict):
+                return data
+        raise LLMError("the model returned invalid JSON")
+
+    def _cli(self, system, prompt, schema, effort, stage) -> dict:
+        # No tools, no user settings, neutral folder: the documents are untrusted input.
+        cmd = [
+            self._exe,
+            "-p",
+            "--safe-mode",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--no-session-persistence",
+            "--disable-slash-commands",
+            "--model",
+            self.model,
+            "--effort",
+            effort,
+            "--system-prompt",
+            system,
+            "--output-format",
+            "json",
+            "--json-schema",
+            json.dumps(schema),
+        ]
+        with tempfile.TemporaryDirectory(prefix="docsistent-") as cwd:
+            try:
+                p = subprocess.run(
+                    cmd,
+                    input=prompt,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    cwd=cwd,
+                    timeout=900,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as e:
+                raise LLMError("the claude command timed out") from e
+        try:
+            out = json.loads(p.stdout)
+        except ValueError as e:
+            raise LLMError(f"claude failed: {(p.stderr or p.stdout).strip()[:400]}") from e
+        with self._lock:
+            cost = out.get("total_cost_usd") or 0
+            self.cost += cost
+            self.stage_cost[stage] = self.stage_cost.get(stage, 0) + cost
+        if out.get("is_error") or not isinstance(out.get("structured_output"), dict):
+            why = str(out.get("result"))[:400]
+            stop = re.search(r"hit your .*limit|usage limit|credit balance|/login|authenticat", why, re.I)
+            raise (Unavailable if out.get("is_error") and stop else LLMError)(f"claude gave no usable answer: {why}")
+        return out["structured_output"]

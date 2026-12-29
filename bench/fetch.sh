@@ -1,0 +1,18 @@
+#!/bin/sh
+# Download the documentation used by bench.py. Upstream text changes, so results can shift.
+set -e
+cd "$(dirname "$0")"
+raw=https://raw.githubusercontent.com
+get() { mkdir -p "$(dirname "$2")"; curl -sfL "$1" -o "$2"; }
+for f in quickstart api advanced/timeouts advanced/resource-limits advanced/clients advanced/transports \
+         advanced/ssl environment_variables compatibility exceptions logging; do
+  get $raw/encode/httpx/master/docs/$f.md real/httpx/$f.md
+done
+for f in persistence replication sentinel; do
+  get $raw/redis/docs/main/content/operate/oss_and_stack/management/$f.md real/redis/$f.md
+done
+get $raw/redis/docs/main/content/develop/reference/eviction/index.md real/redis/eviction.md
+get $raw/redis/redis/unstable/redis.conf real/redis/redis.conf.txt
+for f in configuration tasks workers calling routing optimizing; do
+  get $raw/celery/celery/main/docs/userguide/$f.rst real/celery/$f.rst
+done

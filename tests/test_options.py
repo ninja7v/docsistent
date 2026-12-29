@@ -1,0 +1,217 @@
+"""Excluding files, the baseline, the preview and shared options."""
+
+import json
+import os
+import subprocess
+
+import pytest
+from test_pipeline import DOCS, Fake
+
+import docsistent.cli as cli
+from docsistent import prompts as P
+from docsistent.baseline import Baseline
+from docsistent.load import Doc, LoadError, _excluded, load
+from docsistent.pipeline import Evidence, Finding, Result
+
+
+@pytest.mark.parametrize(
+    "pattern, path, hit",
+    [
+        ("changelog*", "sub/CHANGELOG.md", True),
+        ("old", "a/old/x.md", True),
+        ("old/", "old/x.md", True),
+        ("old", "older/x.md", False),
+        ("old/*", "old/a/x.md", True),
+        ("/old", "a/old/x.md", False),
+        ("**/v1/*", "v1/x.md", True),
+        ("./docs/old", "old/x.md", True),  # as seen from the current folder
+        ("a/x.md", "b/a/x.md", False),
+    ],
+)
+def test_exclude_patterns(pattern, path, hit):
+    assert bool(_excluded([pattern], path, f"docs/{path}")) is hit
+
+
+def test_exclude(run, tmp_path):
+    (tmp_path / "docs" / "CHANGELOG.md").write_text("old", encoding="utf-8")
+    run(Fake(), "--exclude", "changelog*", "--exclude", "typo")
+    assert "2 documents" in run.err and "1 files in docs left out" in run.err and "typo matched nothing" in run.err
+    assert run(Fake(), "--exclude", "*")[0] == 2
+
+
+def test_exclude_applies_to_crawled_pages(monkeypatch):
+    pages = {"https://x.org/d/": ["v1/a", "b"], "https://x.org/d/b": []}  # fetching v1/a would be a KeyError
+    monkeypatch.setattr("docsistent.load._fetch", lambda u: Doc(u, ["text"], url=u, links=pages[u]))
+    assert len(load(["https://x.org/d/"], 9, exclude=["v1"])) == 2
+
+
+def test_files_ignored_by_git_are_left_out(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / ".gitignore").write_text("build/\n", encoding="utf-8")
+    (tmp_path / "build" / "sub").mkdir(parents=True)
+    for name in ("a.md", "é.md", "build/b.md", "build/sub/c.md"):
+        (tmp_path / name).write_text(name, encoding="utf-8")
+    assert sorted(d.name for d in load([str(tmp_path)])) == ["a.md", "é.md"]
+    assert len(load([str(tmp_path)], gitignore=False)) == 4
+    assert len(load([str(tmp_path / "build")])) == 2  # asked for by name
+    assert len(load([str(tmp_path / "build" / "sub")])) == 1
+    (tmp_path / ".gitignore").write_text("*.md\n", encoding="utf-8")
+    with pytest.raises(LoadError, match="ignored by Git"):
+        load([str(tmp_path)])
+
+
+def test_files_ignored_by_git_with_a_submodule(tmp_path):
+    def git(where, *args):
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(where),
+                "-c",
+                "user.name=x",
+                "-c",
+                "user.email=x",
+                "-c",
+                "protocol.file.allow=always",
+                *args,
+            ],
+            check=True,
+            capture_output=True,
+        )
+
+    outer, inner = tmp_path / "outer", tmp_path / "inner"
+    for repo in (outer, inner):
+        (repo / "private").mkdir(parents=True)
+        for name in ("a.md", "private/p.md"):
+            (repo / name).write_text("text", encoding="utf-8")
+        (repo / ".gitignore").write_text("private/\nnested/\n", encoding="utf-8")
+        git(repo, "init", "-q")
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "x")
+    git(outer, "submodule", "add", inner.as_posix(), "sub")
+    (outer / "sub" / "private").mkdir()
+    (outer / "sub" / "private" / "q.md").write_text("text", encoding="utf-8")
+    git(outer, "init", "-q", "nested")
+    (outer / "nested" / "n.md").write_text("text", encoding="utf-8")
+    assert sorted(d.name for d in load([str(outer)])) == ["a.md", "sub/a.md"]
+
+
+def test_a_failing_git_is_mentioned(tmp_path, monkeypatch):
+    (tmp_path / ".git").mkdir()  # not a real repository
+    (tmp_path / "a.md").write_text("text", encoding="utf-8")
+    log = []
+    assert load([str(tmp_path)], log=log.append) and "Git could not say" in log[0]
+
+
+def test_baseline(run, tmp_path):
+    assert run(Fake(), "--baseline", "b.json")[0] == 2  # does not exist
+    code, out = run(Fake(), "--baseline", "b.json", "--update-baseline")
+    assert code == 0 and "CONTRADICTION" in out and "BROKEN LINK" in out
+    code, out = run(Fake(), "--baseline", "b.json", "--fail-on", "ambiguous", "-v")
+    assert code == 0 and "CONTRADICTION" not in out and "2 more accepted" in out and "Accepted in the baseline" in out
+    saved = (tmp_path / "b.json").read_text(encoding="utf-8")
+    run(Fake(), "--baseline", "b.json", "--update-baseline")
+    assert (tmp_path / "b.json").read_text(encoding="utf-8") == saved
+    # Moving the text is fine, changing it is not.
+    b = tmp_path / "docs" / "b.md"
+    b.write_text("\n\n" + b.read_text(encoding="utf-8"), encoding="utf-8")
+    assert run(Fake(), "--baseline", "b.json")[0] == 0
+    b.write_text(b.read_text(encoding="utf-8").replace("60", "90"), encoding="utf-8")
+    assert run(Fake(), "--baseline", "b.json")[0] == 1
+    run(Fake(), "--baseline", "b.json", "--update-baseline")
+    assert len(json.loads((tmp_path / "b.json").read_text(encoding="utf-8"))["findings"]) == 1
+
+
+def test_unusable_baseline_is_refused_before_any_call(run, tmp_path):
+    for text in ("no", "[]", '{"findings": [{"evidence": []}], "broken_links": []}'):
+        (tmp_path / "b.json").write_text(text, encoding="utf-8")
+        llm = Fake()
+        assert run(llm, "--baseline", "b.json", "--update-baseline")[0] == 2 and not llm.seen
+        assert (tmp_path / "b.json").read_text(encoding="utf-8") == text
+
+
+def test_read_only_baseline_is_refused_before_any_call(run, tmp_path):
+    (tmp_path / "b.json").write_text('{"findings": [], "broken_links": []}', encoding="utf-8")
+    (tmp_path / "b.json").chmod(0o444)
+    if os.access(tmp_path / "b.json", os.W_OK):
+        pytest.skip("this user can write everywhere")
+    llm = Fake()
+    assert run(llm, "--baseline", "b.json", "--update-baseline")[0] == 2 and not llm.seen
+
+
+def result(*quotes, docs=DOCS):
+    f = Finding([Evidence(d, 2, 2, q) for d, q in quotes], {"reader"}, "", verdict="gap", severity="low", title="t")
+    return Result(docs, findings=[f])
+
+
+def test_baseline_recognises_other_quotes_of_the_same_statement():
+    line = "The timeout is 30 seconds. The port is 80."
+    docs = [Doc("a.md", ["", line]), Doc("b.md", ["", line, "Third statement."])]
+    base = Baseline()
+    base.update(result(("a.md", "timeout is 30 seconds"), ("b.md", "timeout is 30"), docs=docs))
+
+    def hidden(*quotes):
+        base.apply(res := result(*quotes, docs=docs))
+        return not res.findings
+
+    assert hidden(("b.md", "The timeout is 30 seconds."), ("a.md", "**timeout** is"))
+    assert not hidden(("a.md", "The port is 80."), ("b.md", "The port is 80."))  # same line, other problem
+    assert not hidden(("a.md", "timeout is 30"))  # may be another problem
+    assert not hidden(("a.md", "timeout is 30"), ("b.md", "timeout is 30"), ("b.md", "Third statement."))
+
+
+def test_baseline_keeps_entries_of_documents_that_were_not_checked():
+    base = Baseline()
+    base.update(result(("a.md", "timeout is 30"), ("b.md", "60 seconds")))
+    base.update(Result(DOCS))
+    base.update(Result(DOCS[:1]))
+    assert len(base.findings) == 1
+    base.update(Result([Doc("a.md", ["other"])]))
+    assert not base.findings
+
+
+def test_dry_run_calls_nothing_and_writes_nothing(run, tmp_path, monkeypatch):
+    llm = Fake()
+    code, out = run(llm, "--dry-run", "-o", "new/r.md", "--baseline", "n.json", "--update-baseline", "--smt-dir", "smt")
+    assert code == 0 and "a.md" in out and "1 large call," in out and "$0.80" in out and not llm.seen
+    assert sorted(x.name for x in tmp_path.iterdir()) == ["docs"]
+    out = run(llm, "--dry-run", "--backend", "codex")[1]
+    assert "$" not in out
+    (tmp_path / "docs" / "c.md").write_text("word word\n" * 3000, encoding="utf-8")
+    assert "refused" in run(llm, "--dry-run", "--batch-chars", "2000")[1]
+
+
+def test_options_from_pyproject(run, tmp_path):
+    def config(text):
+        (tmp_path / "pyproject.toml").write_text(f"[tool.docsistent]\n{text}", encoding="utf-8")
+
+    config('exclude = ["b.md"]\nmode = "links"\ngitignore = false\nmax_batches = 3')
+    code, _ = run(Fake())
+    assert code == 0 and "1 documents" in run.err and "options from pyproject.toml" in run.err
+    llm = Fake()
+    run(llm, "--mode", "standard")  # the command line wins
+    assert P.READ in llm.seen
+    for bad in (
+        'backend = "codex"',
+        'base-url = "http://x"',
+        'output = "x"',
+        "typo = 1",
+        "mode = 1.5",
+        "gitignore = 1",
+        "passes = true",
+        "broken",
+    ):
+        config(bad)
+        assert run(Fake())[0] == 2, bad
+    (tmp_path / "pyproject.toml").write_text("tool = 1", encoding="utf-8")
+    assert run(Fake())[0] == 1  # no options, so the usual findings
+    config('passes = "x"')
+    with pytest.raises(SystemExit) as e:
+        run(Fake())
+    assert e.value.code == 2
+
+
+def test_update_needs_a_baseline():
+    with pytest.raises(SystemExit) as e:
+        cli.main(["docs", "--update-baseline"])
+    assert e.value.code == 2

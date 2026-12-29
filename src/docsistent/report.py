@@ -1,0 +1,240 @@
+"""Render results as text, Markdown, JSON or SARIF."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import asdict
+from pathlib import Path
+from urllib.parse import quote
+
+from .links import checkable
+from .pipeline import Finding, Result
+
+
+def basis(f: Finding) -> str:
+    raised = {"reader": "found by reading", "solver": "found by solver search"}
+    s = " and ".join(raised[x] for x in sorted(f.sources))
+    if not f.proved:
+        return s + "; not confirmed by the solver, so check the wording yourself"
+    s += {
+        "conflict": "; supported by the solver: as translated, the statements conflict",
+        "overlap": "; weakly supported by the solver: the rules clash only if both conditions can apply at once",
+        "dead_rule": "; supported by the solver: as translated, one statement describes a case the others rule out",
+        "gap": "; supported by the solver: as translated, no rule covers the boundary",
+    }[f.kind]
+    used = [str(n) for n, e in enumerate(f.evidence, 1) if e.proved]
+    if used and len(used) < len(f.evidence):
+        which = " and ".join([", ".join(used[:-1]), used[-1]] if len(used) > 1 else used)
+        s += f" (based on statement{'s' * (len(used) > 1)} {which} of {len(f.evidence)})"
+    return s
+
+
+def summary(r: Result) -> str:
+    checked = sum(map(checkable, r.docs))
+    links = f"{len(r.links)} broken links in {checked} local files" if checked else "links not checked"
+    if r.accepted or r.accepted_links:
+        links += f"; {len(r.accepted) + len(r.accepted_links)} more accepted in the baseline"
+    if r.links_only:
+        return links
+    n = {k: sum(f.verdict == k for f in r.findings) for k in ("contradiction", "gap", "ambiguous")}
+    return (
+        f"{len(r.docs)} documents: {n['contradiction']} contradictions, {n['gap']} gaps, "
+        f"{n['ambiguous']} ambiguous ({len(r.dismissed)} suspicions dismissed); {links}"
+    )
+
+
+def unread(r: Result) -> str:
+    n = len(r.images)
+    return f"{n} image{'s' * (n != 1)} not checked: charts, screenshots and diagrams saved as pictures are not read"
+
+
+def accepted(r: Result) -> list[str]:
+    return [f"{f.title}: " + ", ".join(f"{e.doc}:{e.line}" for e in f.evidence) for f in r.accepted] + [
+        f"{b.doc}:{b.line}: {b.target} ({b.reason})" for b in r.accepted_links
+    ]
+
+
+CAVEAT = "An empty report does not prove the documentation correct: contradictions can be missed."
+
+
+def text(r: Result, verbose: bool = False) -> str:
+    out = []
+    for f in r.findings:
+        out.append(f"{f.verdict.upper()} [{f.severity}] {f.title}")
+        for e in f.evidence:
+            out.append(f'  {e.doc}:{e.line}  "{" ".join(e.quote.split())}"')
+            if verbose:
+                out += [f"      {x}" for x in e.rules]
+        out.append(f"  {f.explanation}")
+        if f.scenario:
+            out.append("  Example case: " + ", ".join(f"{k} = {v}" for k, v in f.scenario.items()))
+        out.append(f"  Fix: {f.suggestion}")
+        out.append(f"  Basis: {basis(f)}\n")
+    for b in r.links:
+        out.append(f"BROKEN LINK {b.doc}:{b.line}  {b.target} ({b.reason})")
+    if r.links:
+        out.append("")
+    if verbose and r.dismissed:
+        out.append("Dismissed suspicions:")
+        for f in r.dismissed:
+            out.append(f"  {f.title}: " + ", ".join(f"{e.doc}:{e.line}" for e in f.evidence) + f" - {f.explanation}")
+        out.append("")
+    if verbose and (r.accepted or r.accepted_links):
+        out.append("Accepted in the baseline:")
+        out += [f"  {x}" for x in accepted(r)] + [""]
+    if r.images:
+        shown = r.images if verbose else r.images[:10]
+        out.append(f"{unread(r)}:")
+        out += [f"  {doc}:{line}  {target}" for doc, line, target in shown]
+        if len(shown) < len(r.images):
+            out.append(f"  and {len(r.images) - len(shown)} more (-v shows all)")
+        out.append("")
+    out += [f"warning: {w}" for w in r.warnings]
+    out += [summary(r)] + ([] if r.links_only else [CAVEAT])
+    # Quotes come from the documents, which must not be able to control the terminal.
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", "\n".join(out))
+
+
+def markdown(r: Result, verbose: bool = False) -> str:
+    out = ["# Documentation consistency report", "", summary(r) + ".", ""]
+    out += [] if r.links_only else [f"_{CAVEAT}_", ""]
+    out += [f"> Warning: {w}\n" for w in r.warnings]
+    for i, f in enumerate(r.findings, 1):
+        out += [f"## {i}. {f.title}", "", f"**{f.verdict.capitalize()}**, {f.severity} severity", ""]
+        for e in f.evidence:
+            quote = " ".join(e.quote.split()).replace("`", "'")
+            out.append(f'- `{e.doc}:{e.line}`: "{quote}"')
+        out += ["", f.explanation, ""]
+        if f.scenario:
+            out += ["Example case: " + ", ".join(f"`{k} = {v}`" for k, v in f.scenario.items()), ""]
+        out += [f"**Fix:** {f.suggestion}", "", f"**Basis:** {basis(f)}", ""]
+        rules = [x for e in f.evidence for x in e.rules]
+        if rules:
+            out += ["<details><summary>Logic used</summary>", "", "```", *rules, "```", "", "</details>", ""]
+    if r.links:
+        out += ["## Broken links", ""]
+        out += [f"- `{b.doc}:{b.line}`: `{b.target}` ({b.reason})" for b in r.links] + [""]
+    if r.images:
+        out += ["## Images not checked", "", f"{unread(r)}. Compare the important ones by hand.", ""]
+        out += [f"- `{doc}:{line}`: `{target}`" for doc, line, target in r.images] + [""]
+    if verbose and r.dismissed:
+        out += ["## Dismissed suspicions", ""]
+        out += [
+            f"- {f.title} (" + ", ".join(f"`{e.doc}:{e.line}`" for e in f.evidence) + f"): {f.explanation}"
+            for f in r.dismissed
+        ] + [""]
+    if verbose and (r.accepted or r.accepted_links):
+        out += ["## Accepted in the baseline", ""] + [f"- {x}" for x in accepted(r)]
+    return "\n".join(out).rstrip() + "\n"
+
+
+def _plain(f: Finding) -> dict:
+    d = asdict(f)
+    d["sources"] = sorted(f.sources)
+    return d
+
+
+def as_json(r: Result, verbose: bool = False) -> str:
+    return json.dumps(
+        {
+            "summary": summary(r),
+            "documents": [d.name for d in r.docs],
+            "findings": [_plain(f) for f in r.findings],
+            "dismissed": [_plain(f) for f in r.dismissed],
+            "broken_links": [asdict(b) for b in r.links],
+            "accepted": {
+                "findings": [_plain(f) for f in r.accepted],
+                "broken_links": [asdict(b) for b in r.accepted_links],
+            },
+            "claims": [asdict(c) for c in r.claims],
+            "images_not_checked": {
+                "summary": unread(r),
+                "places": [{"doc": doc, "line": line, "target": target} for doc, line, target in r.images],
+            }
+            if r.images
+            else None,
+            "warnings": r.warnings,
+            "stats": r.stats,
+        },
+        indent=2,
+        ensure_ascii=False,
+    )
+
+
+def sarif(r: Result, verbose: bool = False) -> str:
+    paths = {d.name: d.path.resolve() for d in r.docs if d.path}
+
+    def uri(doc):  # code hosts expect paths relative to the repository, i.e. where the tool is run
+        p = paths.get(doc)
+        if p is None:
+            return doc
+        return quote(p.relative_to(Path.cwd()).as_posix()) if p.is_relative_to(Path.cwd()) else p.as_uri()
+
+    def loc(doc, line, end=None, message=None):
+        x = {
+            "physicalLocation": {
+                "artifactLocation": {"uri": uri(doc)},
+                "region": {"startLine": line, "endLine": end or line},
+            }
+        }
+        return x | ({"message": {"text": message}} if message else {})
+
+    level = {"contradiction": "error", "gap": "warning", "ambiguous": "note"}
+    results = []
+    for f in r.findings:
+        first, *rest = f.evidence
+        results.append(
+            {
+                "ruleId": f.verdict,
+                "level": level[f.verdict],
+                "message": {"text": f"{f.title}. {f.explanation} {f.suggestion}"},
+                "locations": [loc(first.doc, first.line, first.end)],
+                "relatedLocations": [loc(e.doc, e.line, e.end, e.quote) for e in rest],
+            }
+        )
+    results += [
+        {
+            "ruleId": "broken-link",
+            "level": "warning",
+            "message": {"text": f"{b.target}: {b.reason}"},
+            "locations": [loc(b.doc, b.line)],
+        }
+        for b in r.links
+    ]
+    rules = [{"id": x} for x in (*level, "broken-link")]
+    return json.dumps(
+        {
+            "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+            "version": "2.1.0",
+            "runs": [
+                {
+                    "tool": {"driver": {"name": "docsistent", "rules": rules}},
+                    "results": results,
+                    "invocations": [
+                        {
+                            "executionSuccessful": not r.warnings,
+                            "toolExecutionNotifications": [
+                                {"level": "warning", "message": {"text": w}} for w in r.warnings
+                            ]
+                            + (
+                                [
+                                    {
+                                        "level": "note",
+                                        "message": {"text": unread(r)},
+                                        "locations": [loc(doc, line, message=target) for doc, line, target in r.images],
+                                    }
+                                ]
+                                if r.images
+                                else []
+                            ),
+                        }
+                    ],
+                }
+            ],
+        },
+        indent=2,
+    )
+
+
+FORMATS = {"text": text, "md": markdown, "json": as_json, "sarif": sarif}

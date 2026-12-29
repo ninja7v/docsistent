@@ -1,0 +1,516 @@
+"""Find suspicions, judge them, try to prove them.
+
+Standard mode: the model reads the documents and proposes suspicions, a judge filters
+them, and an independent translation of the quoted statements goes to the solver.
+Deep mode adds an exhaustive route: extract every claim, group related ones,
+translate each group and let the solver search it for conflicts.
+"""
+
+from __future__ import annotations
+
+import re
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
+
+from . import prompts as P
+from .links import BrokenLink, check_links
+from .llm import LLMError, Unavailable
+from .load import Chunk, Doc, chunk, locate
+from .logic import Conflict, Rule, RuleError, Theory, Var
+
+CLAIMS_PER_GROUPING = 500
+READ_CHARS = 600_000
+MAX_GROUP = 25
+VERDICTS = {"contradiction": 0, "gap": 1, "ambiguous": 2}
+SEVERITIES = {"high": 0, "medium": 1, "low": 2}
+
+
+class TooLarge(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Claim:
+    id: int
+    doc: str
+    line: int
+    end: int
+    quote: str
+    statement: str
+
+
+@dataclass
+class Evidence:
+    doc: str
+    line: int
+    end: int
+    quote: str
+    rules: list[str] = field(default_factory=list)
+    proved: bool = False  # part of the conflict the solver confirmed
+
+
+@dataclass
+class Finding:
+    evidence: list[Evidence]
+    sources: set[str]  # who raised it: "reader" and/or "solver"
+    reason: str
+    kind: str = ""
+    condition: str = ""
+    scenario: dict[str, str] = field(default_factory=dict)
+    smt2: str = ""
+    # Whether the solver confirmed it from a translation made without knowing the suspicion.
+    proved: bool = False
+    verdict: str = ""
+    severity: str = ""
+    title: str = ""
+    explanation: str = ""
+    suggestion: str = ""
+
+
+@dataclass
+class Result:
+    docs: list[Doc]
+    claims: list[Claim] = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
+    dismissed: list[Finding] = field(default_factory=list)
+    links: list[BrokenLink] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    stats: dict = field(default_factory=dict)
+    links_only: bool = False
+    accepted: list[Finding] = field(default_factory=list)  # by the baseline
+    accepted_links: list[BrokenLink] = field(default_factory=list)
+    images: list[tuple[str, int, str]] = field(default_factory=list)  # (document, line, target), not read
+
+
+class Checker:
+    def __init__(
+        self,
+        llm,
+        mode: str = "standard",
+        passes: int = 1,
+        workers: int = 6,
+        max_batches: int = 10,
+        log=lambda msg: None,
+        batch_chars: int | None = None,
+    ):
+        self.llm, self.mode, self.passes, self.workers = llm, mode, passes, workers
+        self.max_batches, self.log, self.batch_chars = max_batches, log, batch_chars or READ_CHARS
+
+    def _map(self, fn, items, what: str, result: Result, required: bool = True, failed: list | None = None) -> list:
+        """Run fn over items in parallel. A failed item is reported, never silently dropped.
+
+        If everything fails, or quota runs out, a required step raises. `failed` collects the failed items.
+        """
+        items = list(items)
+        out, errors, stop = [], [], []
+
+        def safe(x):
+            if stop:
+                return None, stop[0]
+            try:
+                return fn(x), None
+            except LLMError as e:
+                if isinstance(e, Unavailable):
+                    stop.append(e)
+                return None, e
+
+        with ThreadPoolExecutor(self.workers) as pool:
+            for item, (value, err) in zip(items, pool.map(safe, items), strict=True):
+                if err:
+                    errors.append(err)
+                    if failed is not None:
+                        failed.append(item)
+                else:
+                    out.append(value)
+        if stop and required:
+            raise stop[0]
+        if errors and required and len(errors) == len(items):
+            raise errors[0]
+        if errors:
+            result.warnings.append(
+                f"{len(errors)} of {len(items)} {what} calls failed, so the result is incomplete ({errors[0]})"
+            )
+        return out
+
+    def run(self, docs: list[Doc]) -> Result:
+        res = Result(
+            docs,
+            links=check_links(docs),
+            images=[(d.name, d.source_line(n), target) for d in docs for n, target in d.images()],
+        )
+        self.by_name = {d.name: d for d in docs}
+        candidates = self.read(docs, res)
+        self.log(f"{len(candidates)} suspicions from reading")
+        if self.mode == "deep":
+            res.claims = self.extract(docs, res)
+            groups = self.group(res.claims, res)
+            self.log(f"{len(res.claims)} claims in {len(groups)} related groups")
+            found = self.solve(groups, res)
+            self.log(f"{len(found)} suspicions from the solver")
+            candidates += found
+        merged = merge(candidates)
+        self.log(f"judging {len(merged)} distinct suspicions")
+        unjudged: list[Finding] = []
+        judged = self._map(self.judge, merged, "judging", res, failed=unjudged)
+        for f in judged:
+            if f.proved and f.kind == "gap" and f.verdict != "gap":
+                f.proved = False  # a boundary gap says nothing about a contradiction
+                f.evidence = [replace(e, proved=False) for e in f.evidence]
+        self.prove([f for f in judged if f.verdict != "fine" and not f.proved], res)
+        judged = self.deduplicate(judged, res)
+        judged.sort(
+            key=lambda f: (VERDICTS.get(f.verdict, 3), SEVERITIES[f.severity], f.evidence[0].doc, f.evidence[0].line)
+        )
+        for f in judged + unjudged:
+            f.evidence = [
+                replace(e, line=self._source(e.doc, e.line), end=self._source(e.doc, e.end)) for e in f.evidence
+            ]
+        res.claims = [replace(c, line=self._source(c.doc, c.line), end=self._source(c.doc, c.end)) for c in res.claims]
+        for f in unjudged:
+            places = ", ".join(f"{e.doc}:{e.line}" for e in f.evidence)
+            res.warnings.append(f"a suspicion was not judged: {places}: {f.reason}")
+        res.findings = [f for f in judged if f.verdict != "fine"]
+        res.dismissed = [f for f in judged if f.verdict == "fine"]
+        return res
+
+    def _source(self, doc: str, line: int) -> int:
+        """Converted pages are read by converted line but reported by the line in the original file."""
+        return self.by_name[doc].source_line(line)
+
+    # --- claims ----------------------------------------------------------
+
+    def extract(self, docs: list[Doc], res: Result) -> list[Claim]:
+        def one(c):
+            path = " > ".join(c.doc.heading_path(c.start))
+            prompt = f"Document: {c.doc.name}\nSection: {path or '(top)'}\n\n{c.doc.numbered(c.start, c.end)}"
+            return c, self.llm.ask(P.EXTRACT, prompt, P.EXTRACT_SCHEMA, "low", "extract")["claims"]
+
+        claims, seen, lost = [], set(), 0
+        for c, items in self._map(one, [c for d in docs for c in chunk(d)], "extraction", res):
+            for it in items:
+                at = locate(c.doc, it["quote"], it["line"])
+                if not at:
+                    lost += 1
+                    continue
+                key = (c.doc.name, at, it["statement"])
+                if key not in seen:
+                    seen.add(key)
+                    claims.append(Claim(len(claims) + 1, c.doc.name, *at, it["quote"], it["statement"]))
+        res.stats["claims_without_exact_quote"] = lost
+        return claims
+
+    def group(self, claims: list[Claim], res: Result) -> list[list[Claim]]:
+        if len(claims) < 2:
+            return []
+        batches = _batches(claims, CLAIMS_PER_GROUPING)
+        by_id = {c.id: c for c in claims}
+
+        def one(batch):
+            text = "\n".join(f"{c.id}. [{c.doc}:{c.line}] {c.statement}" for c in batch)
+            return self.llm.ask(P.GROUP, text, P.GROUP_SCHEMA, "medium", "group")["groups"]
+
+        sets: list[frozenset[int]] = []
+        for groups in self._map(one, batches, "grouping", res):
+            for g in groups:
+                ids = list(dict.fromkeys(i for i in g["claims"] if i in by_id))
+                sets += [frozenset(ids[k : k + MAX_GROUP]) for k in range(0, len(ids), MAX_GROUP)]
+        sets = [s for s in dict.fromkeys(sets) if len(s) > 1]
+        sets = [s for s in sets if not any(s < t for t in sets)]
+        return [[by_id[i] for i in sorted(s)] for s in sets]
+
+    # --- solver route ----------------------------------------------------
+
+    def solve(self, groups: list[list[Claim]], res: Result) -> list[Finding]:
+        def translate(group):
+            text = "\n\n".join(self._claim_text(c) for c in group)
+            return group, *build(*self._formalise(text, {str(c.id) for c in group}, "translate"))
+
+        found, translated, bad, unknown = [], set(), 0, 0
+        for group, theory, problems in self._map(translate, groups, "translation", res):
+            bad += len(problems)
+            if theory is None:
+                continue
+            translated |= {r.rule.claim for r in theory.rules}
+            # A rejected rule may be the one that covers the boundary.
+            for c in theory.conflicts() + ([] if problems else theory.gaps()):
+                found.append((group, theory, c))
+            unknown += theory.unknowns
+        res.stats |= {
+            "groups": len(groups),
+            "claims_translated": len(translated),
+            "rules_rejected": bad,
+            "solver_unknown": unknown,
+        }
+        findings = []
+
+        # Second translations are requested in parallel, but Z3 objects stay on this thread.
+        def second(f):
+            try:
+                return f, self._retranslate(*f)
+            except Unavailable:
+                raise
+            except LLMError:
+                return f, []  # stays a suspicion, only unproved
+
+        again = self._map(second, found, "second translation", res)
+        for (group, theory, conflict), rules in again:
+            findings.append(self._finding(group, theory, conflict, rules))
+        return findings
+
+    def _formalise(self, text: str, ids: set[str], stage: str) -> tuple[dict, set[str]]:
+        """Translate to logic, with one chance to correct rules that do not compile."""
+        data = self.llm.ask(P.FORMALISE, text, P.FORMALISE_SCHEMA, "low", stage)
+        _, problems = build(data, ids)
+        if problems:
+            fix = (
+                f"{text}\n\nYour previous translation had errors. Return the whole corrected translation.\n"
+                f"Previous: {data}\nErrors:\n" + "\n".join(problems)
+            )
+            data = self.llm.ask(P.FORMALISE, fix, P.FORMALISE_SCHEMA, "low", stage)
+        return data, ids
+
+    def _claim_text(self, c: Claim) -> str:
+        where = " > ".join(self.by_name[c.doc].heading_path(c.line))
+        return f"Claim {c.id} [{c.doc}, section: {where or '(top)'}]\nQuote: {c.quote}\nMeaning: {c.statement}"
+
+    def _retranslate(self, group, theory: Theory, conflict: Conflict) -> list[Rule]:
+        wanted = [c for c in group if str(c.id) in conflict.claims]
+        vocab = "\n".join(f"- {v.name}: {v.sort} {list(v.values) or ''} {v.meaning}" for v in theory.vars.values())
+        passages = "\n\n".join(
+            f'Claim {c.id}: "{c.quote}"\nPassage:\n{self.by_name[c.doc].numbered(c.line - 5, c.end + 3)}'
+            for c in wanted
+        )
+        data = self.llm.ask(P.RETRANSLATE, f"Variables:\n{vocab}\n\n{passages}", P.RETRANSLATE_SCHEMA, "low", "recheck")
+        return [Rule(str(r["claim"]), r["when"], r["then"]) for r in data["rules"]]
+
+    def _finding(self, group, theory: Theory, c: Conflict, second: list[Rule]) -> Finding:
+        by_id = {str(x.id): x for x in group}
+        check = Theory(list(theory.vars.values()), [r for r in second if r.claim in c.claims])
+        if c.kind == "gap":
+            again = not check.errors and any(g.context == c.context for g in check.gaps())
+        else:
+            again = any(set(x.claims) == set(c.claims) for x in check.conflicts())
+        evidence = []
+        for cid in c.claims:
+            x = by_id[cid]
+            rules = [f"{r.rule.when} -> {r.rule.then}" for r in theory.rules if r.rule.claim == cid]
+            evidence.append(Evidence(x.doc, x.line, x.end, x.quote, rules, again))
+        reason = {
+            "conflict": "These statements cannot all hold",
+            "overlap": "These rules give incompatible results when both conditions apply",
+            "dead_rule": "The situation described by one statement is impossible according to the others",
+            "gap": "These statements split cases but no rule covers the boundary",
+        }[c.kind]
+        if c.context:
+            reason += f", in the case {c.context}"
+        smt2 = theory.smt2(c.claims, c.context) if c.kind != "gap" else ""
+        return Finding(evidence, {"solver"}, reason + ".", c.kind, c.context, c.scenario, smt2, again)
+
+    # --- reader route ----------------------------------------------------
+
+    def batches(self, docs: list[Doc]) -> list[list[Chunk]]:
+        """What is read together in one call, per pass."""
+        pieces = [c for d in docs for c in chunk(d, self.batch_chars // 2)]
+        return _batches(pieces, self.batch_chars, chars)
+
+    def read(self, docs: list[Doc], res: Result) -> list[Finding]:
+        def show(part):
+            return "\n\n".join(
+                f'<document name="{c.doc.name}">\n{c.doc.numbered(c.start, c.end)}\n</document>' for c in part
+            )
+
+        batches = self.batches(docs)
+        if len(batches) > 1:
+            self.log(f"documents are read in {len(batches)} overlapping batches")
+        if len(batches) * self.passes > self.max_batches:
+            raise TooLarge(
+                f"this needs {len(batches) * self.passes} large reading calls (limit {self.max_batches}). "
+                "Check a smaller folder, or raise --max-batches and accept the cost"
+            )
+        # Later passes see the documents in another order, which shifts what gets noticed.
+        jobs = [(n, b[n % len(b) :] + b[: n % len(b)]) for n in range(self.passes) for b in batches]
+
+        def one(job):
+            n, batch = job
+            text = show(batch) + (f"\n\nThis is review pass {n + 1}." if n else "")
+            return self.llm.ask(P.READ, text, P.READ_SCHEMA, "medium", "read")["findings"]
+
+        out = []
+        for items in self._map(one, jobs, "reading", res):
+            for it in items:
+                evidence = [self._evidence(e, res) for e in it["evidence"]]
+                if evidence and all(evidence):
+                    out.append(Finding(evidence, {"reader"}, it["explanation"]))
+        return out
+
+    def _evidence(self, e: dict, res: Result) -> Evidence | None:
+        """Only text that is really in the document may be shown as a quote."""
+        doc = self.by_name.get(e["document"])
+        at = doc and locate(doc, e["quote"], e["line"])
+        if at:
+            return Evidence(doc.name, *at, e["quote"])
+        res.stats["inexact_quotes"] = res.stats.get("inexact_quotes", 0) + 1
+        if doc and 1 <= e["line"] <= len(doc.lines) and doc.lines[e["line"] - 1].strip():
+            return Evidence(doc.name, e["line"], e["line"], doc.lines[e["line"] - 1].strip())
+        return None
+
+    # --- proving ---------------------------------------------------------
+
+    def prove(self, findings: list[Finding], res: Result) -> None:
+        """Translate each finding's statements, without revealing the suspicion, and ask the solver."""
+
+        def translate(f):
+            text = "\n\n".join(
+                f"Claim {n} [{e.doc}, section: {' > '.join(self.by_name[e.doc].heading_path(e.line)) or '(top)'}]\n"
+                f"Quote: {e.quote}\nPassage:\n{self.by_name[e.doc].numbered(e.line - 5, e.end + 3)}"
+                for n, e in enumerate(f.evidence, 1)
+            )
+            return f, *self._formalise(text, {str(n) for n in range(1, len(f.evidence) + 1)}, "prove")
+
+        for f, data, ids in self._map(translate, findings, "proof", res, required=False):
+            theory, problems = build(data, ids)  # again, to keep Z3 objects on this thread
+            # The proof has to be about the problem that was reported: a boundary gap does not
+            # support a contradiction, nor does one statement clashing with itself.
+            found = theory.conflicts() if theory else []
+            if len(f.evidence) > 1:
+                found = [c for c in found if len(c.claims) > 1]
+            if theory and f.verdict == "gap" and not problems:  # a rejected rule may cover the boundary
+                found = theory.gaps() + found
+            if not found:
+                continue
+            strength = {"conflict": 3, "gap": 2, "dead_rule": 1, "overlap": 0}
+            c = max(found, key=lambda c: (c.kind == "gap", strength[c.kind], len(c.claims)))
+            f.proved, f.kind, f.condition, f.scenario = True, c.kind, c.context, c.scenario
+            f.smt2 = theory.smt2(c.claims, c.context) if c.kind != "gap" else ""
+            for n, e in enumerate(f.evidence, 1):
+                e.proved = str(n) in c.claims
+                e.rules = [
+                    f"{r.rule.when} -> {r.rule.then}"
+                    for r in theory.rules
+                    if r.rule.claim == str(n) and str(n) in c.claims
+                ]
+
+    # --- judging ---------------------------------------------------------
+
+    def judge(self, f: Finding) -> Finding:
+        parts = []
+        for n, e in enumerate(f.evidence, 1):
+            doc = self.by_name[e.doc]
+            where = " > ".join(doc.heading_path(e.line))
+            parts.append(
+                f'Statement {n} [{e.doc}, line {e.line}, section: {where or "(top)"}]: "{e.quote}"\n'
+                f"Surroundings:\n{doc.numbered(e.line - 12, e.end + 12)}"
+            )
+        prompt = "\n\n".join(parts) + f"\n\nSuspicion: {f.reason}"
+        a = self.llm.ask(P.JUDGE, prompt, P.JUDGE_SCHEMA, "medium", "judge")
+        f.verdict, f.severity, f.title = a["verdict"], a["severity"], a["title"]
+        f.explanation, f.suggestion = a["explanation"], a["suggestion"]
+        return f
+
+    def deduplicate(self, judged: list[Finding], res: Result) -> list[Finding]:
+        """Both routes can describe one mistake through different sentences.
+
+        Keep the most serious copy, then the best supported.
+        """
+        kept = [f for f in judged if f.verdict != "fine"]
+        if len(kept) < 2:
+            return judged
+        text = "\n\n".join(
+            f"{n}. {f.title}\nPlaces: "
+            + "; ".join(f'{e.doc}:{e.line} "{e.quote}"' for e in f.evidence)
+            + f"\n{f.explanation}"
+            for n, f in enumerate(kept, 1)
+        )
+        try:
+            groups = self.llm.ask(P.SAME, text, P.SAME_SCHEMA, "low", "judge")["duplicates"]
+        except LLMError as e:
+            res.warnings.append(f"duplicate findings were not merged ({e})")
+            return judged
+        drop: set[int] = set()
+        for g in groups:
+            ids = [n for n in dict.fromkeys(g) if 1 <= n <= len(kept) and n not in drop]
+            if len(ids) < 2:
+                continue
+            best = min(
+                ids,
+                key=lambda n: (
+                    VERDICTS[kept[n - 1].verdict],
+                    SEVERITIES.get(kept[n - 1].severity, 3),
+                    not kept[n - 1].proved,
+                    -len(kept[n - 1].evidence),
+                ),
+            )
+            for n in ids:
+                if n != best:
+                    kept[best - 1].sources |= kept[n - 1].sources
+                    drop.add(n)
+        gone = {id(kept[n - 1]) for n in drop}
+        return [f for f in judged if id(f) not in gone]
+
+
+def chars(c: Chunk) -> int:
+    return sum(len(x) + 1 for x in c.doc.lines[c.start - 1 : c.end])
+
+
+def _batches(items: list, limit: int, size=lambda x: 1) -> list[list]:
+    """Everything together if it fits. Otherwise half-size blocks, with every pair of blocks
+    seen together, so that no two items are never compared."""
+    if sum(map(size, items)) <= limit:
+        return [items]
+    blocks, current, used = [], [], 0
+    for x in items:
+        if current and used + size(x) > limit // 2:
+            blocks.append(current)
+            current, used = [], 0
+        current.append(x)
+        used += size(x)
+    blocks.append(current)
+    if len(blocks) == 1:
+        return blocks
+    return [a + b for i, a in enumerate(blocks) for b in blocks[i + 1 :]]
+
+
+def build(data: dict, ids: set[str]) -> tuple[Theory | None, list[str]]:
+    problems, variables = [], {}
+    for v in data["variables"]:
+        if not re.fullmatch(r"[A-Za-z_]\w*", v["name"]) or v["name"] in ("True", "False", "implies", "iff"):
+            problems.append(f"bad variable name {v['name']!r}")
+        elif v["name"] in variables:
+            problems.append(f"variable {v['name']!r} declared twice")
+        else:
+            variables[v["name"]] = Var(v["name"], v["sort"], tuple(v["values"]), v["closed"], v["meaning"])
+    rules = [Rule(str(r["claim"]), r["when"], r["then"]) for r in data["rules"] if str(r["claim"]) in ids]
+    try:
+        theory = Theory(list(variables.values()), rules)
+    except RuleError as e:
+        return None, [*problems, str(e)]
+    return theory, problems + [f"claim {r.claim}: {msg}" for r, msg in theory.errors]
+
+
+def _spots(f: Finding) -> set[tuple[str, int]]:
+    return {(e.doc, n) for e in f.evidence for n in range(e.line, e.end + 1)}
+
+
+def _same_place(f: Finding, g: Finding) -> bool:
+    """One shared line is not enough: a sentence can be part of two different problems."""
+    a, b = _spots(f), _spots(g)
+    shared = {(e.doc, e.line) for e in f.evidence if any((e.doc, n) in b for n in range(e.line, e.end + 1))}
+    return a == b or len(shared) >= 2
+
+
+def merge(findings: list[Finding]) -> list[Finding]:
+    """Combine suspicions about the same places. Every reason is kept for the judge."""
+    out: list[Finding] = []
+    for f in sorted(findings, key=lambda f: ("solver" not in f.sources, not f.proved, len(f.evidence))):
+        for g in out:
+            if _same_place(f, g):
+                g.sources |= f.sources
+                if f.reason not in g.reason:
+                    g.reason += f"\nAlso: {f.reason}"
+                for e in f.evidence:
+                    if not any(e.doc == x.doc and e.line <= x.end and x.line <= e.end for x in g.evidence):
+                        g.evidence.append(replace(e, proved=False))  # not in g's proof
+                break
+        else:
+            out.append(f)
+    return out

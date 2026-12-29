@@ -1,0 +1,112 @@
+import json
+from pathlib import Path
+
+import pytest
+from test_pipeline import Fake
+
+import docsistent.cli as cli
+from docsistent import __version__
+from docsistent import prompts as P
+from docsistent.llm import LLMError, Unavailable
+
+
+def test_exit_codes(run):
+    assert run(Fake())[0] == 1
+    assert run(Fake(), "--fail-on", "never")[0] == 0
+    assert run(Fake(verdict="fine"))[0] == 0
+    assert run(Fake(verdict="fine"), "--fail-on", "gap")[0] == 1  # the broken link
+    assert run(Fake(fail=(P.READ,)))[0] == 2
+
+
+def test_incomplete_run_is_not_a_pass(run):
+    class HalfJudge(Fake):
+        def ask(self, system, prompt, *a):
+            if system == P.JUDGE and "made up" in prompt:
+                raise LLMError("boom")
+            return super().ask(system, prompt, *a)
+
+    code, out = run(HalfJudge(verdict="fine"))
+    assert code == 2 and "incomplete" in out
+
+
+def test_links_mode_claims_nothing_else(run):
+    code, out = run(Fake(), "--mode", "links", "--fail-on", "gap")
+    assert code == 1 and "no.md" in out and "contradiction" not in out
+
+
+def test_sarif_paths_are_relative_to_where_the_tool_runs(run):
+    data = json.loads(run(Fake(), "--format", "sarif")[1])
+    uris = {r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in data["runs"][0]["results"]}
+    assert uris <= {"docs/a.md", "docs/b.md"}
+
+
+def test_links_mode_fails_on_broken_links_by_default(run):
+    assert run(Fake(), "--mode", "links")[0] == 1
+    assert run(Fake(), "--mode", "links", "--fail-on", "never")[0] == 0
+
+
+def test_output_folders_are_created(run):
+    assert run(Fake(), "-o", "new/report.md", "--smt-dir", "new/smt")[0] == 1
+    assert "timeout" in Path("new/report.md").read_text(encoding="utf-8")
+    assert "check-sat" in Path("new/smt/finding-1.smt2").read_text(encoding="utf-8")
+
+
+def test_unusable_output_is_refused_before_any_call(run):
+    llm = Fake()
+    assert run(llm, "-o", "docs")[0] == 2 and not llm.seen
+
+
+def test_only_confirmed_conflicts_are_saved_as_smt(run, tmp_path):
+    llm = Fake(second="timeout == 30", prove=False)
+    run(llm, "--mode", "deep", "--smt-dir", "smt")
+    assert not list((tmp_path / "smt").iterdir())
+
+
+def test_unexpected_error_does_not_look_like_findings(run):
+    class Bug(Fake):
+        def ask(self, *a, **k):
+            raise KeyError("bug")
+
+    assert run(Bug())[0] == 2
+
+
+def test_load_warnings_make_the_run_incomplete(run, tmp_path):
+    (tmp_path / "docs" / "x.txt").write_bytes(b"a\0b")
+    code, out = run(Fake(verdict="fine"), "--format", "sarif")
+    assert code == 2 and "x.txt" in out and "x.txt" in run.err
+
+
+def test_report_names_the_model(run):
+    code, out = run(Fake(), "--format", "json", "--backend", "deepseek", "--model", "m", "--batch-chars", "5000")
+    stats = json.loads(out)["stats"]
+    assert code == 1 and stats["backend"] == "deepseek" and stats["model"] == "m"
+    assert json.loads(run(Fake(), "--format", "json")[1])["stats"]["backend"] == "cli"  # not "auto"
+
+
+def test_report_in_the_checked_folder_is_not_read_as_a_document(run):
+    for _ in range(2):
+        run(Fake(), "-o", "docs/report.md")
+        assert "2 documents" in run.err
+    code, _ = run(Fake(), "docs/a.md", "-o", "docs/a.md", "--mode", "links")
+    assert code == 2 and "overwrite" in run.err
+
+
+def test_resuming_is_not_promised_without_a_cache(run):
+    class NoQuota(Fake):
+        def ask(self, *a, **k):
+            raise Unavailable("usage limit")
+
+    assert run(NoQuota())[0] == 2 and "resume" in run.err
+    assert run(NoQuota(), "--no-cache")[0] == 2 and "resume" not in run.err
+
+
+def test_version(capsys):
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--version"])
+    assert e.value.code == 0 and __version__ in capsys.readouterr().out
+
+
+def test_documents_cannot_control_the_terminal(run, tmp_path):
+    (tmp_path / "docs" / "b.md").write_text("# B\n[x](\x1b[2Jno.md)", encoding="utf-8")
+    out = run(Fake(), "--mode", "links")[1]
+    assert "no.md" in out and "\x1b" not in out

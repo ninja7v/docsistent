@@ -1,0 +1,395 @@
+import json
+
+import pytest
+
+from docsistent import prompts as P
+from docsistent.llm import LLMError, Unavailable
+from docsistent.load import Doc
+from docsistent.logic import Conflict, Rule, Theory, Var
+from docsistent.pipeline import Checker, Claim, Evidence, Finding, Result, TooLarge, merge
+from docsistent.report import FORMATS, basis
+
+DOCS = [
+    Doc("a.md", ["# Client", "The default timeout is 30 seconds."]),
+    Doc("b.md", ["# Reference", "`timeout` defaults to 60 seconds."]),
+]
+
+
+class Fake:
+    """Answers by prompt type; `fail` names prompts that raise."""
+
+    def __init__(self, second="timeout == 60", verdict="contradiction", fail=(), prove=True):
+        self.second, self.verdict, self.fail, self.prove, self.seen = second, verdict, fail, prove, []
+
+    def ask(self, system, prompt, schema, effort="medium", stage=""):
+        self.seen.append(system)
+        if system in self.fail:
+            raise LLMError("boom")
+        if system == P.EXTRACT:
+            a = "a.md" in prompt
+            return {
+                "claims": [
+                    {
+                        "line": 2,
+                        "quote": "default timeout is 30 seconds" if a else "timeout defaults to 60 seconds",
+                        "statement": "s",
+                    },
+                    {"line": 2, "quote": "invented words", "statement": "x"},
+                ]
+            }
+        if system == P.GROUP:
+            return {"groups": [{"topic": "timeout", "claims": [1, 2, 99]}]}
+        if system == P.FORMALISE:
+            if "Passage:" in prompt and not self.prove:
+                return {"variables": [], "rules": []}
+            then = "timeout = 60" if "previous translation" not in prompt else "timeout == 60"
+            return {
+                "variables": [{"name": "timeout", "sort": "int", "values": [], "closed": False, "meaning": "s"}],
+                "rules": [
+                    {"claim": 1, "when": "True", "then": "timeout == 30"},
+                    {"claim": 2, "when": "True", "then": then},
+                ],
+            }
+        if system == P.RETRANSLATE:
+            return {
+                "rules": [
+                    {"claim": 1, "when": "True", "then": "timeout == 30"},
+                    {"claim": 2, "when": "True", "then": self.second},
+                ]
+            }
+        if system == P.READ:
+            return {
+                "findings": [
+                    {
+                        "explanation": "differ",
+                        "evidence": [
+                            {"document": "a.md", "line": 2, "quote": "timeout is 30 seconds"},
+                            {"document": "b.md", "line": 2, "quote": "defaults to 60 seconds"},
+                        ],
+                    },
+                    {"explanation": "made up", "evidence": [{"document": "a.md", "line": 1, "quote": "not there"}]},
+                ]
+            }
+        if system == P.SAME:
+            return {"duplicates": [[1, 2, 7]]}
+        return {"verdict": self.verdict, "severity": "medium", "title": "t", "explanation": "e", "suggestion": "s"}
+
+
+def test_standard_mode_reads_then_proves():
+    llm = Fake()
+    (f,) = Checker(llm).run(DOCS).findings
+    assert f.sources == {"reader"} and P.EXTRACT not in llm.seen
+    assert [(e.doc, e.line) for e in f.evidence] == [("a.md", 2), ("b.md", 2)]
+
+
+def test_proof_translation_does_not_reveal_the_suspicion():
+    prompts = []
+
+    class Spy(Fake):
+        def ask(self, system, prompt, schema, *a):
+            prompts.append((system, prompt))
+            if system == P.FORMALISE:
+                return {
+                    "variables": [{"name": "t", "sort": "int", "values": [], "closed": False, "meaning": ""}],
+                    "rules": [
+                        {"claim": 1, "when": "True", "then": "t == 30"},
+                        {"claim": 2, "when": "True", "then": "t == 60"},
+                    ],
+                }
+            return super().ask(system, prompt, schema, *a)
+
+    (f,) = Checker(Spy()).run(DOCS).findings
+    assert f.proved and f.smt2 and f.evidence[1].rules == ["True -> t == 60"]
+    assert not any("differ" in p for s, p in prompts if s == P.FORMALISE)
+
+
+def test_unproved_finding_is_kept_and_labelled():
+    (f,) = Checker(Fake(prove=False)).run(DOCS).findings
+    assert not f.proved and "not confirmed" in FORMATS["text"](Checker(Fake(prove=False)).run(DOCS))
+
+
+def test_deep_mode_merges_routes_and_repairs_bad_rules():
+    res = Checker(Fake(), "deep").run(DOCS)
+    (f,) = res.findings
+    assert f.sources == {"solver", "reader"} and f.proved
+    assert res.stats["claims_without_exact_quote"] == 2 and res.stats["rules_rejected"] == 0
+
+
+def test_misquoted_evidence_shows_the_real_line():
+    class Misquote(Fake):
+        def ask(self, system, prompt, *a):
+            if system == P.READ:
+                return {
+                    "findings": [
+                        {"explanation": "x", "evidence": [{"document": "a.md", "line": 2, "quote": "wrong words"}]},
+                        {"explanation": "y", "evidence": [{"document": "a.md", "line": 99, "quote": "wrong words"}]},
+                        {"explanation": "z", "evidence": [{"document": "zzz", "line": 1, "quote": "wrong words"}]},
+                    ]
+                }
+            return super().ask(system, prompt, *a)
+
+    (f,) = Checker(Misquote()).run(DOCS).findings
+    assert f.evidence[0].quote == "The default timeout is 30 seconds."
+
+
+def test_large_sets_are_read_so_every_pair_meets(monkeypatch):
+    import docsistent.pipeline as pl
+
+    monkeypatch.setattr(pl, "READ_CHARS", 1000)
+    seen = []
+
+    class R(Fake):
+        def ask(self, system, prompt, *a):
+            seen.append(prompt)
+            return {"findings": []}
+
+    docs = [Doc(f"d{i}", ["x" * 90] * 4) for i in range(5)] + [Doc("big", ["y" * 90] * 20)]
+    Checker(R(), max_batches=99).run(docs)
+    names = [d.name for d in docs]
+    assert all(any(f'"{a}"' in p and f'"{b}"' in p for p in seen) for a in names for b in names)
+    # Every line of the oversized document is read.
+    assert all(any(f"\n{n}| y" in p for p in seen) for n in range(1, 21))
+
+
+def test_partial_failure_is_reported_and_total_failure_raises():
+    class Half(Fake):
+        def ask(self, system, prompt, *a, **k):
+            if system == P.EXTRACT and "b.md" in prompt:
+                raise LLMError("boom")
+            return super().ask(system, prompt, *a, **k)
+
+    assert "1 of 2 extraction" in Checker(Half(), "deep").run(DOCS).warnings[0]
+    with pytest.raises(LLMError):
+        Checker(Fake(fail=(P.READ,))).run(DOCS)
+
+
+def test_grouping_large_sets_covers_every_pair(monkeypatch):
+    import docsistent.pipeline as pl
+
+    monkeypatch.setattr(pl, "CLAIMS_PER_GROUPING", 4)
+    batches = []
+
+    class G:
+        def ask(self, system, prompt, *a):
+            batches.append({int(x.split(".")[0]) for x in prompt.splitlines()})
+            return {"groups": []}
+
+    claims = [pl.Claim(i, "a", i, i, "q", "s") for i in range(1, 8)]
+    Checker(G()).group(claims, pl.Result([]))
+    assert all(any({i, j} <= b for b in batches) for i in range(1, 8) for j in range(1, 8))
+
+
+def ev(*lines):
+    return [Evidence("a", n, n, "q") for n in lines]
+
+
+def test_deduplicate_keeps_the_proved_copy():
+    import docsistent.pipeline as pl
+
+    a, b, c = (
+        Finding(ev(n), {s}, "", verdict="gap", proved=s == "solver")
+        for n, s in ((1, "reader"), (2, "solver"), (3, "reader"))
+    )
+    assert Checker(Fake()).deduplicate([a, b, c], pl.Result([])) == [b, c]
+    assert b.sources == {"solver", "reader"}
+
+
+def test_merge_keeps_separate_problems_apart():
+    got = merge(
+        [Finding(ev(1, 2), {"reader"}, "x"), Finding(ev(1, 2, 3), {"solver"}, "y"), Finding(ev(1, 9), {"reader"}, "z")]
+    )
+    assert sorted(len(f.evidence) for f in got) == [2, 3]
+
+
+@pytest.mark.parametrize("fmt", list(FORMATS))
+def test_reports_render(fmt):
+    out = FORMATS[fmt](Checker(Fake(), "deep").run(DOCS), True)
+    assert "b.md" in out
+    if fmt in ("json", "sarif"):
+        json.loads(out)
+
+
+def test_out_of_quota_stops_at_once():
+    calls = []
+
+    class Out:
+        def ask(self, *a, **k):
+            calls.append(1)
+            raise Unavailable("limit")
+
+    docs = [Doc(f"{i}.md", ["text"]) for i in range(50)]
+    with pytest.raises(Unavailable):
+        Checker(Out(), workers=2).extract(docs, Result(docs))
+    assert len(calls) <= 4
+
+
+def test_merge_keeps_every_reason_and_needs_two_shared_lines():
+    (g,) = merge([Finding(ev(1, 2), {"reader"}, "first"), Finding(ev(1, 2), {"reader"}, "second")])
+    assert "first" in g.reason and "second" in g.reason
+    assert len(merge([Finding(ev(1), {"reader"}, "x"), Finding(ev(1, 2), {"reader"}, "y")])) == 2
+    assert len(merge([Finding(ev(1, 1), {"reader"}, "x"), Finding(ev(1, 2), {"reader"}, "y")])) == 2
+
+
+def test_failed_proof_keeps_the_finding():
+    res = Checker(Fake(fail=(P.FORMALISE,))).run(DOCS)
+    assert len(res.findings) == 1 and not res.findings[0].proved and "proof" in res.warnings[0]
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        [(1, "True", "t < 1 and t > 1")],  # a statement clashing with itself
+        [(1, "t < 5", "a"), (2, "t > 5", "not a")],  # only a boundary gap
+    ],
+)
+def test_unrelated_solver_results_do_not_prove_a_contradiction(rules):
+    class L(Fake):
+        def ask(self, system, prompt, *a):
+            if system == P.FORMALISE:
+
+                def v(n, s):
+                    return {"name": n, "sort": s, "values": [], "closed": False, "meaning": ""}
+
+                return {
+                    "variables": [v("t", "int"), v("a", "bool")],
+                    "rules": [{"claim": c, "when": w, "then": t} for c, w, t in rules],
+                }
+            return {"duplicates": []} if system == P.SAME else super().ask(system, prompt, *a)
+
+    (f,) = [f for f in Checker(L()).run(DOCS).findings if len(f.evidence) == 2]
+    assert not f.proved
+
+
+def test_too_many_batches_is_refused_before_any_call(monkeypatch):
+    llm = Fake()
+    with pytest.raises(TooLarge):
+        Checker(llm, passes=3, max_batches=2).run(DOCS)
+    assert not llm.seen
+
+
+def var(name, sort="int"):
+    return {"name": name, "sort": sort, "values": [], "closed": False, "meaning": ""}
+
+
+def test_deduplicate_keeps_the_most_serious_verdict():
+    a = Finding(ev(1), {"reader"}, "", verdict="contradiction", severity="high")
+    b = Finding(ev(2), {"solver"}, "", verdict="ambiguous", severity="low", proved=True)
+    assert Checker(Fake()).deduplicate([a, b], Result([])) == [a]
+
+
+def test_gap_is_not_proved_when_a_rule_was_rejected():
+    class Gap(Fake):
+        def ask(self, system, prompt, *a):
+            if system == P.FORMALISE:
+                return {
+                    "variables": [var("n"), var("b", "bool")],
+                    "rules": [
+                        {"claim": 1, "when": "n < 100", "then": "b"},
+                        {"claim": 2, "when": "n > 100", "then": "not b"},
+                        {"claim": 2, "when": "n = 100", "then": "b"},
+                    ],
+                }
+            return super().ask(system, prompt, *a)
+
+    findings = Checker(Gap(verdict="gap")).run(DOCS).findings
+    assert not any(f.proved for f in findings)
+
+
+def test_rejected_rules_are_repaired_when_proving():
+    assert Checker(Fake()).run(DOCS).findings[0].proved  # the first translation has a syntax error
+
+
+def test_proof_names_only_the_statements_the_solver_saw():
+    f = Finding([Evidence("a", n, n, "q", proved=True) for n in (1, 2)], {"solver"}, "s", kind="conflict", proved=True)
+    (g,) = merge([f, Finding(ev(1, 2, 3), {"reader"}, "r")])
+    assert [e.proved for e in g.evidence] == [True, True, False]
+    assert "statements 1 and 2 of 3" in basis(g)
+
+
+def test_overlap_is_not_presented_as_a_confirmed_conflict():
+    f = Finding(ev(1, 2), {"reader"}, "", kind="overlap", proved=True)
+    assert "only if" in basis(f)
+
+
+def test_second_translation_must_confirm_the_same_statements():
+    x = Theory([Var("t", "int")], [Rule("1", "True", "t == 1"), Rule("2", "True", "t == 2")])
+    group = [Claim(i, "a", i, i, "q", "s") for i in (1, 2)]
+    conflict = Conflict("conflict", ("1", "2"))
+    clash = [Rule("1", "True", "t == 1"), Rule("1", "True", "t == 3")]
+    assert not Checker(Fake())._finding(group, x, conflict, clash).proved
+    assert Checker(Fake())._finding(group, x, conflict, [r.rule for r in x.rules]).proved
+
+
+def test_unjudged_suspicion_is_named_in_the_warnings():
+    class NoJudge(Fake):
+        def ask(self, system, prompt, *a):
+            if system == P.JUDGE and "differ" in prompt:
+                raise LLMError("boom")
+            return super().ask(system, prompt, *a)
+
+    res = Checker(NoJudge()).run(DOCS)
+    assert any("a.md:2, b.md:2" in w for w in res.warnings)
+
+
+def test_solver_gap_does_not_confirm_a_contradiction():
+    class Deep(Fake):
+        def ask(self, system, prompt, *a):
+            if system == P.FORMALISE and "Passage:" in prompt:
+                return {"variables": [], "rules": []}
+            if system in (P.FORMALISE, P.RETRANSLATE):
+                return {
+                    "variables": [var("n"), var("b", "bool")],
+                    "rules": [
+                        {"claim": 1, "when": "n < 5", "then": "b"},
+                        {"claim": 2, "when": "n > 5", "then": "not b"},
+                    ],
+                }
+            return super().ask(system, prompt, *a)
+
+    assert Checker(Deep(verdict="gap"), "deep").run(DOCS).findings[0].proved
+    (f,) = Checker(Deep(), "deep").run(DOCS).findings
+    assert f.verdict == "contradiction" and not f.proved
+
+
+def test_html_findings_report_source_lines():
+    docs = [Doc("a.md", DOCS[0].lines, linemap=[7, 9]), DOCS[1]]
+    (f,) = Checker(Fake()).run(docs).findings
+    assert [(e.line, e.end) for e in f.evidence] == [(9, 9), (2, 2)]
+
+
+def test_sarif_marks_an_incomplete_run():
+    for warnings in ([], ["half failed"]):
+        run = json.loads(FORMATS["sarif"](Result(DOCS, warnings=warnings)))["runs"][0]
+        (inv,) = run["invocations"]
+        assert inv["executionSuccessful"] is not bool(warnings)
+        assert [n["message"]["text"] for n in inv["toolExecutionNotifications"]] == warnings
+
+
+def test_verbose_markdown_shows_dismissed_suspicions():
+    res = Checker(Fake(verdict="fine")).run(DOCS)
+    assert "Dismissed" in FORMATS["md"](res, True) and "Dismissed" not in FORMATS["md"](res)
+
+
+def test_unread_images_are_reported_without_failing_the_check():
+    docs = [Doc("a.md", [*DOCS[0].lines, "![Flow](flow.png)"]), DOCS[1]]
+    res = Checker(Fake(verdict="fine")).run(docs)
+    assert not res.warnings
+    for fmt in FORMATS:
+        out = FORMATS[fmt](res)
+        assert "flow.png" in out and "1 image" in out, fmt
+        assert "0 images" not in FORMATS[fmt](Checker(Fake()).run(DOCS))
+    run = json.loads(FORMATS["sarif"](res))["runs"][0]
+    assert run["invocations"][0]["executionSuccessful"]
+
+
+def test_long_image_list_is_shortened_in_the_terminal_only():
+    res = Result(DOCS, images=[("a.md", n, f"i{n}.png") for n in range(1, 31)])
+    assert "i30.png" not in FORMATS["text"](res) and "20 more" in FORMATS["text"](res)
+    assert "i30.png" in FORMATS["text"](res, True) and "i30.png" in FORMATS["md"](res)
+
+
+def test_batch_size_can_be_lowered_for_small_models():
+    llm = Fake()
+    docs = [Doc(f"d{i}.md", ["x" * 90] * 4) for i in range(6)]
+    Checker(llm, max_batches=99, batch_chars=1000).run(docs)
+    assert llm.seen.count(P.READ) > 1

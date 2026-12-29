@@ -1,0 +1,23 @@
+from __future__ import annotations
+
+import re
+
+
+class LLMError(Exception):
+    pass
+
+
+class Unavailable(LLMError):
+    """Out of quota, not logged in: every further call would fail too."""
+
+
+_HOPELESS = re.compile(
+    r"usage limit|hit your .*limit|quota|credit balance|insufficient.?(balance|credit|funds)|billing|"
+    r"/login|log ?in\b|logged in|sign in|unauthori[sz]ed|authenticat|\bauth method|api.?key",
+    re.IGNORECASE,
+)
+
+
+def failure(message: str) -> LLMError:
+    """The right kind of error for a provider's message."""
+    return (Unavailable if _HOPELESS.search(message) else LLMError)(message)

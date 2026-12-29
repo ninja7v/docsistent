@@ -1,0 +1,50 @@
+[project]
+name = "docsistent"
+dynamic = ["version"]
+description = "Find contradictions, impossible cases and boundary gaps in documentation, with quotes and solver evidence."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+authors = [{ name = "ninja7v" }]
+keywords = ["documentation", "consistency", "contradictions", "linter", "llm", "z3"]
+dependencies = ["z3-solver>=4.13", "beautifulsoup4>=4.12", "markdownify>=0.13"]
+
+[project.optional-dependencies]
+api = ["anthropic>=2.25"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "anthropic>=2.25",
+    "ruff>=0.17.8",
+]
+
+[project.scripts]
+docsistent = "docsistent.cli:main"
+
+[project.urls]
+Repository = "https://github.com/ninja7v/docsistent"
+Issues = "https://github.com/ninja7v/docsistent/issues"
+
+[tool.hatch.version]
+path = "src/docsistent/__init__.py"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "C4", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+# Long texts: breaking them would hide what is really sent or planted.
+"src/docsistent/prompts.py" = ["E501"]
+"bench/bench.py" = ["E501"]
+"tests/test_load.py" = ["E501"]

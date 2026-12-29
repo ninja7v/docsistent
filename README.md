@@ -1,0 +1,268 @@
+# Docsistent
+
+Finds contradictions in documentation: two pages that give different defaults, rules that cannot all be followed, ranges that leave a value uncovered, links that go nowhere.
+Every finding quotes the exact lines, and where possible a logic solver (Z3) checks the conflict too.
+
+```
+CONTRADICTION [medium] Default Sentinel TCP port given as both 26379 and 26739
+  sentinel.md:77  "Sentinels by default run **listening for connections to TCP port 26379**"
+  sentinel.md:602  "By default Sentinel runs using TCP port 26739"
+  ...
+  Basis: found by reading; supported by the solver: as translated, the statements conflict
+```
+
+## Use
+
+Needs Python 3.12+ and [uv](https://docs.astral.sh/uv/).
+
+```sh
+uv tool install docsistent
+docsistent docs/                                    # a folder, checked as one set
+docsistent README.md https://example.com/docs/api   # files and URLs together
+docsistent https://example.com/docs/ --crawl 30     # follow links in that folder
+docsistent docs/ --mode links                       # broken links only, no AI
+docsistent docs/ --mode links --check-urls          # also request the web addresses
+docsistent docs/ --dry-run                          # what would be read, and roughly the cost
+docsistent docs/ --exclude "changelog*"             # leave files or folders out
+docsistent docs/ --format md -o report.md           # also: json, sarif
+```
+
+It reads Markdown, reStructuredText, AsciiDoc, plain text and HTML.
+Other file types, such as PDF, are refused.
+Diagrams written as text (Mermaid, PlantUML, ASCII) are read; pictures are not, see [Limits](#limits).
+
+`--crawl` stays on the starting host and in the starting page's folder.
+`https://example.com/docs` counts as the folder `/docs/`.
+Pages that cannot be read are listed as warnings.
+
+In a folder, hidden files and files that Git ignores are left out; `--no-gitignore` reads the ignored ones.
+`--exclude` can be repeated and ignores case.
+Without a slash (`old`, `*.txt`) it matches a file or folder name at any depth, with one (`old/*`) the path from the checked folder or from the current one.
+It also applies to crawled pages, but not to files named on the command line.
+
+Answers are cached in `.docsistent/cache`, so an interrupted run resumes where it stopped and an unchanged set costs nothing to check again.
+Changing any file repeats the reading step for the batch it is in.
+
+| Option | Effect |
+|---|---|
+| `--passes 3` | Reads several times in different orders. Finds a little more. |
+| `--mode deep` | Also translates every claim and lets the solver search. Slow and costly, little extra. |
+| `--fail-on gap` | Least serious verdict that makes the exit code 1: `contradiction` (default), `gap` (includes broken links; default with `--mode links`), `ambiguous`, `never`. |
+| `--batch-chars N` | Characters read at once, 600,000 by default. Lower it for models with a small context. |
+| `--check-urls` | Also requests the web addresses that local files link to. Only the answers 404 and 410 count as broken; other failures are mentioned on the terminal. |
+| `--baseline FILE` | Hides the findings accepted in this file, see [below](#accepting-findings). |
+| `--smt-dir DIR` | Saves each solver-supported conflict as SMT-LIB, to replay in any solver. |
+| `-v` | Shows the logic used and the suspicions that were dismissed. |
+
+Exit code 2 means the check could not run, or that part of it failed and nothing else was found.
+Failed parts are listed as warnings in every format, including suspicions that could not be judged.
+
+### Accepting findings
+
+```sh
+docsistent docs/ --baseline docsistent-baseline.json --update-baseline   # accept everything found now
+docsistent docs/ --baseline docsistent-baseline.json                     # report only what is new
+```
+
+Commit the file, and delete an entry to see its finding again; `-v` lists what is hidden.
+Findings are recognised by the quoted text, so they stay accepted when lines move and are reported again when the text changes.
+As the model can find the same problem through other sentences, an accepted finding can occasionally come back.
+Always check the same folders in the same way, because the documents are identified by name.
+
+### Shared options
+
+Options for everybody go in the `pyproject.toml` of the folder where you run the tool.
+The command line overrides them, and adds to `exclude`.
+
+```toml
+[tool.docsistent]
+exclude = ["changelog*", "old/*"]
+baseline = "docsistent-baseline.json"
+fail-on = "gap"
+```
+
+Also possible: `batch-chars`, `check-urls`, `crawl`, `format`, `gitignore`, `max-batches`, `mode`, `model`, `passes`, `workers`.
+`backend`, `base-url`, `output` and `smt-dir` are refused, so that a repository you downloaded cannot choose who receives your documents or which files are written.
+
+### In GitHub Actions
+
+This shows the findings in the pull request, through code scanning (free for public repositories).
+It needs the secret `ANTHROPIC_API_KEY`, which GitHub does not give to pull requests from forks.
+
+```yaml
+name: docs
+on:
+  pull_request:
+    paths: ["docs/**"]
+permissions:
+  contents: read
+  security-events: write
+jobs:
+  docsistent:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/cache@v6  # unchanged documents cost nothing
+        with:
+          path: .docsistent/cache
+          key: docsistent-${{ github.run_id }}
+          restore-keys: docsistent-
+      - run: uvx --from "docsistent[api]" docsistent docs/ --format sarif -o docsistent.sarif
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - uses: github/codeql-action/upload-sarif@v4
+        if: ${{ !cancelled() }}
+        with:
+          sarif_file: docsistent.sarif
+```
+
+For links only, `--mode links` needs no key.
+
+## Choosing a model
+
+**Your document text is sent to the backend you choose with `--backend`.**
+Without that option (`auto`) it is Claude, and never another provider, whatever other keys are set.
+
+| Backend | Uses | Needs |
+|---|---|---|
+| `api` | Claude API | `ANTHROPIC_API_KEY` and the `api` extra, see below |
+| `cli` | Claude Code login | the `claude` command |
+| `codex` | Codex login | the `codex` command |
+| `gemini-cli` | Gemini CLI login | the `gemini` command |
+| `antigravity` | Antigravity login | the `agy` command |
+| `opencode` | any provider set up in OpenCode | the `opencode` command, version 1 or 2 |
+| `grok-build` | Grok Build login | the `grok` command |
+| `copilot` | GitHub Copilot subscription | the `copilot` command (Copilot CLI) |
+| `kimi-code` | Kimi Code login | the `kimi` command |
+| `openclaw` | any model set up in OpenClaw | the `openclaw` command |
+| `hermes-agent` | any model set up in Hermes Agent | the `hermes` command, version 1 (the PyPI package is too old) |
+| `openai` | OpenAI API | `OPENAI_API_KEY` and `--model` |
+| `deepseek` | DeepSeek API | `DEEPSEEK_API_KEY` and `--model` |
+| `gemini` | Gemini API | `GEMINI_API_KEY` and `--model` |
+| `xai` | xAI API | `XAI_API_KEY` and `--model` |
+| `mistral` | Mistral API | `MISTRAL_API_KEY` and `--model` |
+| `openrouter` | OpenRouter | `OPENROUTER_API_KEY` and `--model` |
+| `ollama` | local models | a running Ollama and `--model` |
+| `openai-compatible` | any other server with the OpenAI chat format | `--base-url`, `--model`, and `DOCSISTENT_API_KEY` if it wants a key |
+
+```sh
+docsistent docs/ --backend deepseek --model deepseek-v4-pro
+docsistent docs/ --backend codex
+docsistent docs/ --backend ollama --model qwen3:8b --batch-chars 40000
+```
+
+The Claude API needs one more package:
+
+```sh
+uv tool install "docsistent[api]"
+```
+
+- **Accuracy is measured with Claude only.**
+  Run the [benchmark](#how-well-it-works) before you rely on another model.
+- The default Claude model, Claude Opus 5.6, needs 30-day data retention; choose another with `--model`.
+- Run the tool only in folders you trust as much as their documents: a repository can bring its own `pyproject.toml` options, baseline and `.docsistent/cache`, and so hide findings.
+- Coding agents run with their own tools switched off, because documents are untrusted text.
+  This was checked against the real programs with a stand-in for the model, except for Antigravity, which follows its documentation.
+  An update of an agent can change this.
+- Several of these programs replace `@path` in a text by the content of that file, so a document could have sent your files to the provider.
+  Docsistent therefore sends them a look-alike character (U+FF20) instead of `@`, and changes it back in the answers.
+- Codex, Gemini CLI, OpenCode and Grok Build still read your personal instruction files, such as `AGENTS.md` or `GEMINI.md`.
+- Some agents keep a local history of the documents they were sent.
+- Copilot adds its own long instructions to every request, including one to be brief, so it may report less.
+- OpenClaw answers one question at a time, so a check takes longer.
+  It accepts 1 MiB at once; lower `--batch-chars` for documents in scripts such as Chinese or Cyrillic.
+- Hermes Agent leaves a background process running after the check.
+- Local models often cut long texts without saying so.
+  Docsistent stops when the server reports far fewer tokens than were sent, but cannot notice a small cut.
+
+## How it works
+
+1. **Read.**
+   The model reads the documents together, large sets in batches, and lists suspected conflicts with quotes.
+   A quote that is not in the document is replaced by the real line, or the suspicion is dropped.
+2. **Judge.**
+   A second call sees each suspicion with its surroundings and looks for a reading in which everything is true: other version, other platform, default versus override, an example value.
+3. **Prove.**
+   The quoted statements are translated to logic by a call that is not told what is suspected.
+   Z3 then checks whether they can all hold, including inside each situation they describe.
+   If two rules clash only when both their conditions apply, the report calls that weak support.
+
+Sets over 600,000 characters are read in overlapping batches so that every pair of passages is still seen together.
+Cost grows with the square of the size beyond that, so a run that needs more than 10 such batches is refused unless you raise `--max-batches`.
+
+### Why not Lean, or a solver alone?
+
+Contradictory statements compile fine in Lean; you have to find the contradiction before you can prove it.
+A solver finds it directly.
+But searching with the solver turned out worse than reading: it needs related statements to be put in the same group first, and conflicts spread over several pages were missed there.
+So reading finds, and the solver confirms.
+
+## How well it works
+
+`bench/bench.py` plants errors and decoys (statements that only look contradictory) in real documentation.
+These results are for Claude Opus 5.6.
+
+| Set | Size | Planted errors found | Confirmed by solver | False alarms on decoys | Time, list price |
+|---|---|---|---|---|---|
+| httpx | 72k chars | 9 of 9 | 9 | 0 of 5 | 62 s, $1.10 |
+| Redis | 151k chars | 10 of 10 | 9 | 0 of 5 | 88 s, $1.58 |
+| Redis inside Celery and redis.conf | 644k chars | 9, then 10 of 10 | 7, then 8 | 0 of 5 | 144 s, $6.33 |
+
+"Confirmed by solver" includes weakly supported overlaps, which `bench.py` now counts in a separate column.
+The httpx row was measured with version 1.0.0, where 1 of the 9 confirmations was weak.
+The other two rows are older: they were measured before the last fixes to loading, merging and proving.
+
+The solver search used by `--mode deep` found 7 of the 10 Redis errors by itself, all of which reading found too.
+
+On the large set, the first run dropped one error after reading had found it; a rerun with the same reading answers, and stricter merging and proof rules, kept it.
+
+Read these numbers with care: one or two runs each, a small set, and errors written by the author of the tool.
+The design was changed after seeing the first Redis result, so Redis is not a fully independent test.
+
+It also found mistakes in the original texts, for example:
+
+- Celery `calling.rst`: the sample prints `hello world: 10` for 1 + 1.
+- Celery `workers.rst`: `%n` is described as "Hostname only", but its example expands to the part before the `@`.
+- Redis `sentinel.md`: the text configures a master called `objects-cache`, the command `objects-cache-master`.
+- httpx `transports.md`: one example implements `handle_request` with a different signature from all others.
+
+## Limits
+
+- An empty report is not a proof.
+  Conflicts can be missed.
+- "Supported by the solver" is supporting evidence, not proof: it means the statements conflict *as translated*.
+  Given 12 pairs of compatible statements, the solver wrongly confirmed 3 (`bench/proof_check.py`), for instance by losing "before version 0.8".
+  The judge is what filters these.
+- It checks documents against each other, not against the code.
+  Consistent documentation can still be false.
+- Pictures are not read: charts, screenshots and exported diagrams.
+  Their captions and descriptions are, and so are text labels in SVG diagrams inside HTML pages.
+  Every report except `--mode links` lists the pictures that were skipped, leaving out badges and images marked as decoration.
+- Results can vary between uncached runs.
+- Line numbers for web pages and HTML files refer to the HTML source.
+- Links are checked only in local Markdown, reStructuredText and AsciiDoc files.
+  Headings are checked only in Markdown, and Sphinx `:ref:` labels and `toctree` entries not at all.
+  Links to routes without a file extension are skipped, and so are web addresses unless you add `--check-urls`.
+- The cost shown by `--dry-run` is a line drawn through the three benchmark runs above, for the default Claude model.
+- In a folder, links to files outside that folder are not followed; they are listed as warnings.
+
+## Development
+
+```sh
+git clone https://github.com/ninja7v/docsistent && cd docsistent
+uv run pytest                                  # offline, no AI calls
+uv run ruff format                             # format the code
+uv run ruff check --fix                        # find mistakes, fix the simple ones
+sh bench/fetch.sh                              # download the benchmark documents
+uv run python bench/bench.py redis             # or httpx, big; see the table for the cost, add --backend for another model
+```
+
+CI always runs `ruff format --check`, `ruff check` and the tests about the README.
+The other tests run only when code, dependencies or the workflow changed: on Linux with every supported Python, on Windows and macOS with the newest.
+Settings are in `pyproject.toml`.
+
+## License
+
+[MIT](https://github.com/ninja7v/docsistent/blob/main/LICENSE)

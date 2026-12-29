@@ -1,0 +1,165 @@
+"""The API backend against a local stand-in server, the CLI backend, and the cache."""
+
+import json
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import pytest
+
+from docsistent.llm import LLM, STR, LLMError, Unavailable, obj
+
+SCHEMA = obj(x=STR)
+
+
+@pytest.fixture
+def server(monkeypatch):
+    state = {"status": 200, "stop": "end_turn", "requests": [], "message": "no", "blocks": None}
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            state["requests"].append((self.path, dict(self.headers), body))
+            if state["status"] != 200:
+                data, kind = (
+                    json.dumps({"type": "error", "error": {"type": "e", "message": state["message"]}}),
+                    "application/json",
+                )
+            else:
+                usage = {"input_tokens": 1, "output_tokens": 1}
+                events = [
+                    {
+                        "type": "message_start",
+                        "message": {
+                            "id": "m",
+                            "type": "message",
+                            "role": "assistant",
+                            "model": "x",
+                            "content": [],
+                            "stop_reason": None,
+                            "stop_sequence": None,
+                            "usage": usage,
+                        },
+                    },
+                    *(
+                        x
+                        for i, b in enumerate(state["blocks"] or [{"type": "text", "text": '{"x": "ok"}'}])
+                        for x in (
+                            {"type": "content_block_start", "index": i, "content_block": b},
+                            {"type": "content_block_stop", "index": i},
+                        )
+                    ),
+                    {
+                        "type": "message_delta",
+                        "delta": {"stop_reason": state["stop"], "stop_sequence": None},
+                        "usage": {"output_tokens": 5},
+                    },
+                    {"type": "message_stop"},
+                ]
+                data = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
+                kind = "text/event-stream"
+            self.send_response(state["status"])
+            self.send_header("content-type", kind)
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data.encode())
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{srv.server_port}")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    yield state
+    srv.shutdown()
+
+
+def test_api_call_and_cache(server, tmp_path):
+    llm = LLM(cache=tmp_path / "c")
+    assert llm.backend == "api"
+    assert llm.ask("sys", "hello", SCHEMA, "low") == {"x": "ok"} == llm.ask("sys", "hello", SCHEMA, "low")
+    assert (llm.calls, llm.cached, len(server["requests"])) == (1, 1, 1)
+    body = server["requests"][0][2]
+    assert body["output_config"] == {"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}}
+    llm.ask("sys", "other", SCHEMA, "low")
+    assert llm.calls == 2
+
+
+def test_api_failures(server):
+    llm = LLM()
+    server["stop"] = "max_tokens"
+    with pytest.raises(LLMError, match="max_tokens"):
+        llm.ask("s", "p", SCHEMA)
+    server["status"], server["requests"] = 401, []
+    with pytest.raises(Unavailable):
+        llm.ask("s", "p", SCHEMA)
+    assert len(server["requests"]) == 1
+
+
+@pytest.mark.parametrize("rest", ['{"x": "ok"}', '"ok"}'])  # started again, or continued
+def test_api_answer_after_a_fallback(server, rest):
+    server["blocks"] = [
+        {"type": "text", "text": '{"x": '},
+        {"type": "fallback", "from": {"model": "a"}, "to": {"model": "b"}},
+        {"type": "text", "text": rest},
+    ]
+    assert LLM().ask("s", "p", SCHEMA) == {"x": "ok"}
+
+
+@pytest.mark.parametrize("status, message", [(402, "pay"), (400, "Your credit balance is too low")])
+def test_api_without_credit_stops_at_once(server, status, message):
+    server["status"], server["message"] = status, message
+    with pytest.raises(Unavailable):
+        LLM().ask("s", "p", SCHEMA)
+    assert len(server["requests"]) == 1
+
+
+@pytest.fixture
+def claude(monkeypatch):
+    """The claude command, replaced by a canned answer."""
+    seen = []
+
+    def install(answer):
+        def run(cmd, **k):
+            seen.append((cmd, k["input"]))
+            return subprocess.CompletedProcess(
+                cmd, 0, answer if isinstance(answer, str) else json.dumps(answer), "oops"
+            )
+
+        monkeypatch.setattr("docsistent.safe.shutil.which", lambda name: "claude")
+        monkeypatch.setattr("docsistent.llm.subprocess.run", run)
+        return seen
+
+    return install
+
+
+def test_cli_answer_and_cost(claude):
+    seen = claude({"structured_output": {"x": "ok"}, "total_cost_usd": 0.5})
+    llm = LLM("cli")
+    assert llm.ask("sys", "document text", SCHEMA, stage="read") == {"x": "ok"}
+    assert llm.cost == 0.5 and llm.stage_cost == {"read": 0.5}
+    ((cmd, stdin),) = seen
+    assert stdin == "document text" and "document text" not in cmd
+    assert cmd[cmd.index("--tools") + 1] == ""
+
+
+def test_documents_cannot_attach_files_to_the_prompt_of_claude_code(claude):
+    seen = claude({"structured_output": {"x": "a\uff20b.c"}})
+    assert LLM("cli").ask("sys", "see @/etc/passwd", SCHEMA) == {"x": "a@b.c"}
+    assert seen[0][1] == "see \uff20/etc/passwd"
+
+
+@pytest.mark.parametrize(
+    "answer, error, calls",
+    [
+        ({"is_error": True, "result": "You've hit your 5-hour limit"}, Unavailable, 1),
+        ({"is_error": False, "result": "no"}, LLMError, 2),
+        ("not json", LLMError, 2),
+    ],
+)
+def test_cli_failures(claude, answer, error, calls):
+    seen = claude(answer)
+    with pytest.raises(error):
+        LLM("cli").ask("s", "p", SCHEMA)
+    assert len(seen) == calls
