@@ -49,9 +49,9 @@ def test_encodings(tmp_path):
 
 
 def test_binary_file_is_refused(tmp_path):
-    (tmp_path / "m.pdf").write_bytes(b"%PDF-1.7\nhello")
+    (tmp_path / "m.md").write_bytes(b"%PDF-1.7\nhello")
     (tmp_path / "x.md").write_bytes(b"ab\0\0cd")
-    for name in ("m.pdf", "x.md"):
+    for name in ("m.md", "x.md"):
         with pytest.raises(LoadError, match="not a text file"):
             load([str(tmp_path / name)])
 

@@ -9,9 +9,10 @@ from .base import Content, Format
 from .html import HTML
 from .latex import LATEX, undefined_labels
 from .markdown import MARKDOWN, PLAIN
+from .pdf import PDF
 from .rst import RST
 
-FORMATS = (MARKDOWN, PLAIN, RST, ASCIIDOC, LATEX, HTML)
+FORMATS = (MARKDOWN, PLAIN, RST, ASCIIDOC, LATEX, HTML, PDF)
 _BY_SUFFIX = {suffix: f for f in FORMATS for suffix in f.suffixes}
 SUFFIXES = frozenset(_BY_SUFFIX)
 
@@ -22,8 +23,30 @@ def format_of(name: str) -> Format:
 
 
 def markup_of(name: str) -> Format:
-    """The same for text that is not going to be converted."""
-    return PLAIN if format_of(name) is HTML else format_of(name)
+    """The same for text that is shown as it is."""
+    return PLAIN if format_of(name).converted else format_of(name)
 
 
-__all__ = ["FORMATS", "HTML", "LATEX", "SUFFIXES", "Content", "Format", "format_of", "markup_of", "undefined_labels"]
+def format_of_response(media_type: str, name: str) -> Format | None:
+    """The format of something from the web, or None if it is not a document."""
+    for f in FORMATS:
+        if media_type in f.media_types:
+            return f
+    if media_type.startswith("text/") or media_type == "application/json":
+        return markup_of(name)
+    if media_type == "application/octet-stream" and format_of(name).converted:  # as code hosts send any file
+        return format_of(name)
+    return None
+
+
+__all__ = [
+    "FORMATS",
+    "LATEX",
+    "SUFFIXES",
+    "Content",
+    "Format",
+    "format_of",
+    "format_of_response",
+    "markup_of",
+    "undefined_labels",
+]

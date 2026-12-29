@@ -18,6 +18,7 @@ class Content:
     markup: Format  # the language of these lines
     links: list[str] = field(default_factory=list)  # for crawling
     linemap: list[int] | None = None  # source line of each line, for converted documents
+    unit: str = "line"  # what the linemap counts, if the source has no lines: a page
 
 
 class Format:
@@ -28,7 +29,8 @@ class Format:
     """
 
     suffixes: tuple[str, ...] = ()
-    media_types: tuple[str, ...] = ()  # besides text/*
+    media_types: tuple[str, ...] = ()  # those that only this format has
+    converted = False
     checks_links = False
 
     def read(self, body: bytes, charset: str | None = None) -> Content:

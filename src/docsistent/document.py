@@ -21,6 +21,7 @@ class Doc:
     links: list[str] = field(default_factory=list)
     linemap: list[int] | None = None  # source line of each line, for converted documents
     markup: Format = None  # the language of the lines; by default the name tells
+    unit: str = "line"  # what source_line counts: "line" or "page"
 
     def __post_init__(self):
         if self.markup is None:
@@ -42,6 +43,10 @@ class Doc:
 
     def source_line(self, line: int) -> int:
         return self.linemap[line - 1] if self.linemap else line
+
+    def place(self, n: int) -> str:
+        """How reports write a source line, or a page."""
+        return f"{self.name}:{n}" if self.unit == "line" else f"{self.name} p. {n}"
 
     def plain(self, text: str) -> str:
         """In a form in which a quote can be found although its markup or typography differs."""

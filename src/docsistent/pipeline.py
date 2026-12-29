@@ -81,6 +81,12 @@ class Result:
     accepted_links: list[BrokenLink] = field(default_factory=list)
     images: list[tuple[str, int, str]] = field(default_factory=list)  # (document, line, target), not read
 
+    def doc(self, name: str) -> Doc:
+        return next((d for d in self.docs if d.name == name), None) or Doc(name, [])
+
+    def place(self, name: str, line: int) -> str:
+        return self.doc(name).place(line)
+
 
 class Checker:
     def __init__(
@@ -167,7 +173,7 @@ class Checker:
             ]
         res.claims = [replace(c, line=self._source(c.doc, c.line), end=self._source(c.doc, c.end)) for c in res.claims]
         for f in unjudged:
-            places = ", ".join(f"{e.doc}:{e.line}" for e in f.evidence)
+            places = ", ".join(res.place(e.doc, e.line) for e in f.evidence)
             res.warnings.append(f"a suspicion was not judged: {places}: {f.reason}")
         res.findings = [f for f in judged if f.verdict != "fine"]
         res.dismissed = [f for f in judged if f.verdict == "fine"]

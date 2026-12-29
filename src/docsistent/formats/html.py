@@ -13,7 +13,8 @@ from .markdown import MARKDOWN
 
 class Html(Format):
     suffixes = (".html", ".htm")
-    media_types = ("application/xhtml+xml",)
+    media_types = ("text/html", "application/xhtml+xml")
+    converted = True
 
     def read(self, body, charset=None):
         if not charset:

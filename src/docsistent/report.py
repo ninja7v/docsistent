@@ -50,8 +50,8 @@ def unread(r: Result) -> str:
 
 
 def accepted(r: Result) -> list[str]:
-    return [f"{f.title}: " + ", ".join(f"{e.doc}:{e.line}" for e in f.evidence) for f in r.accepted] + [
-        f"{b.doc}:{b.line}: {b.target} ({b.reason})" for b in r.accepted_links
+    return [f"{f.title}: " + ", ".join(r.place(e.doc, e.line) for e in f.evidence) for f in r.accepted] + [
+        f"{r.place(b.doc, b.line)}: {b.target} ({b.reason})" for b in r.accepted_links
     ]
 
 
@@ -63,7 +63,7 @@ def text(r: Result, verbose: bool = False) -> str:
     for f in r.findings:
         out.append(f"{f.verdict.upper()} [{f.severity}] {f.title}")
         for e in f.evidence:
-            out.append(f'  {e.doc}:{e.line}  "{" ".join(e.quote.split())}"')
+            out.append(f'  {r.place(e.doc, e.line)}  "{" ".join(e.quote.split())}"')
             if verbose:
                 out += [f"      {x}" for x in e.rules]
         out.append(f"  {f.explanation}")
@@ -72,13 +72,13 @@ def text(r: Result, verbose: bool = False) -> str:
         out.append(f"  Fix: {f.suggestion}")
         out.append(f"  Basis: {basis(f)}\n")
     for b in r.links:
-        out.append(f"BROKEN LINK {b.doc}:{b.line}  {b.target} ({b.reason})")
+        out.append(f"BROKEN LINK {r.place(b.doc, b.line)}  {b.target} ({b.reason})")
     if r.links:
         out.append("")
     if verbose and r.dismissed:
         out.append("Dismissed suspicions:")
         for f in r.dismissed:
-            out.append(f"  {f.title}: " + ", ".join(f"{e.doc}:{e.line}" for e in f.evidence) + f" - {f.explanation}")
+            out.append(f"  {f.title}: " + ", ".join(r.place(e.doc, e.line) for e in f.evidence) + f" - {f.explanation}")
         out.append("")
     if verbose and (r.accepted or r.accepted_links):
         out.append("Accepted in the baseline:")
@@ -86,7 +86,7 @@ def text(r: Result, verbose: bool = False) -> str:
     if r.images:
         shown = r.images if verbose else r.images[:10]
         out.append(f"{unread(r)}:")
-        out += [f"  {doc}:{line}  {target}" for doc, line, target in shown]
+        out += [f"  {r.place(doc, line)}  {target}" for doc, line, target in shown]
         if len(shown) < len(r.images):
             out.append(f"  and {len(r.images) - len(shown)} more (-v shows all)")
         out.append("")
@@ -104,7 +104,7 @@ def markdown(r: Result, verbose: bool = False) -> str:
         out += [f"## {i}. {f.title}", "", f"**{f.verdict.capitalize()}**, {f.severity} severity", ""]
         for e in f.evidence:
             quote = " ".join(e.quote.split()).replace("`", "'")
-            out.append(f'- `{e.doc}:{e.line}`: "{quote}"')
+            out.append(f'- `{r.place(e.doc, e.line)}`: "{quote}"')
         out += ["", f.explanation, ""]
         if f.scenario:
             out += ["Example case: " + ", ".join(f"`{k} = {v}`" for k, v in f.scenario.items()), ""]
@@ -114,14 +114,14 @@ def markdown(r: Result, verbose: bool = False) -> str:
             out += ["<details><summary>Logic used</summary>", "", "```", *rules, "```", "", "</details>", ""]
     if r.links:
         out += ["## Broken links", ""]
-        out += [f"- `{b.doc}:{b.line}`: `{b.target}` ({b.reason})" for b in r.links] + [""]
+        out += [f"- `{r.place(b.doc, b.line)}`: `{b.target}` ({b.reason})" for b in r.links] + [""]
     if r.images:
         out += ["## Images not checked", "", f"{unread(r)}. Compare the important ones by hand.", ""]
-        out += [f"- `{doc}:{line}`: `{target}`" for doc, line, target in r.images] + [""]
+        out += [f"- `{r.place(doc, line)}`: `{target}`" for doc, line, target in r.images] + [""]
     if verbose and r.dismissed:
         out += ["## Dismissed suspicions", ""]
         out += [
-            f"- {f.title} (" + ", ".join(f"`{e.doc}:{e.line}`" for e in f.evidence) + f"): {f.explanation}"
+            f"- {f.title} (" + ", ".join(f"`{r.place(e.doc, e.line)}`" for e in f.evidence) + f"): {f.explanation}"
             for f in r.dismissed
         ] + [""]
     if verbose and (r.accepted or r.accepted_links):
@@ -140,6 +140,7 @@ def as_json(r: Result, verbose: bool = False) -> str:
         {
             "summary": summary(r),
             "documents": [d.name for d in r.docs],
+            "units": {d.name: d.unit for d in r.docs if d.unit != "line"},
             "findings": [_plain(f) for f in r.findings],
             "dismissed": [_plain(f) for f in r.dismissed],
             "broken_links": [asdict(b) for b in r.links],
@@ -172,6 +173,9 @@ def sarif(r: Result, verbose: bool = False) -> str:
         return quote(p.relative_to(Path.cwd()).as_posix()) if p.is_relative_to(Path.cwd()) else p.as_uri()
 
     def loc(doc, line, end=None, message=None):
+        if (unit := r.doc(doc).unit) != "line":  # GitHub needs a line, so the text tells the page
+            message = f"{unit} {line}" + (f": {message}" if message else "")
+            line = end = 1
         x = {
             "physicalLocation": {
                 "artifactLocation": {"uri": uri(doc)},
@@ -184,11 +188,12 @@ def sarif(r: Result, verbose: bool = False) -> str:
     results = []
     for f in r.findings:
         first, *rest = f.evidence
+        where = "" if r.doc(first.doc).unit == "line" else f"{r.place(first.doc, first.line)}: "
         results.append(
             {
                 "ruleId": f.verdict,
                 "level": level[f.verdict],
-                "message": {"text": f"{f.title}. {f.explanation} {f.suggestion}"},
+                "message": {"text": f"{where}{f.title}. {f.explanation} {f.suggestion}"},
                 "locations": [loc(first.doc, first.line, first.end)],
                 "relatedLocations": [loc(e.doc, e.line, e.end, e.quote) for e in rest],
             }

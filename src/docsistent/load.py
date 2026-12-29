@@ -15,7 +15,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 from .document import Doc
-from .formats import FORMATS, HTML, SUFFIXES, format_of, markup_of
+from .formats import SUFFIXES, format_of, format_of_response
 from .safe import which
 
 SKIP_DIRS = {"node_modules", "__pycache__", "venv", "site-packages"}
@@ -60,15 +60,14 @@ def _fetch(url: str) -> Doc:
         raise LoadError(f"cannot fetch {url}: {e!r}") from e
     if len(body) > MAX_PAGE:
         raise LoadError(f"{url} is too large")
-    known = {"application/json", *(x for f in FORMATS for x in f.media_types)}
-    if not ctype.startswith("text/") and ctype not in known:
-        raise NotADocument(f"{url} is {ctype}, not a text page")
-    kind = HTML if "html" in ctype else markup_of(urllib.parse.urlsplit(final).path)
+    kind = format_of_response(ctype, urllib.parse.urlsplit(final).path)
+    if not kind:
+        raise NotADocument(f"{url} is {ctype}, not a document that can be read")
     try:
         c = kind.read(body, charset)
     except ValueError as e:
         raise NotADocument(f"{url}: {e}") from e
-    return Doc(url, c.lines, url=final, links=c.links, linemap=c.linemap, markup=c.markup)
+    return Doc(url, c.lines, url=final, links=c.links, linemap=c.linemap, markup=c.markup, unit=c.unit)
 
 
 def _folder(url: str) -> tuple[str, str]:
@@ -224,7 +223,11 @@ def _read(path: Path, name: str) -> Doc:
         c = format_of(path.name).read(path.read_bytes())
     except (OSError, ValueError) as e:
         raise LoadError(f"cannot read {path}: {e}") from e
-    return Doc(name, c.lines, path=path, links=c.links, linemap=c.linemap, markup=c.markup)
+    return Doc(name, c.lines, path=path, links=c.links, linemap=c.linemap, markup=c.markup, unit=c.unit)
+
+
+def _has_source(pdf: Path, files: list[Path]) -> bool:
+    return any(f.stem == pdf.stem and f.parent == pdf.parent and f.suffix.lower() != ".pdf" for f in files)
 
 
 def _with_includes(path: Path, warnings: list[str], exclude: Iterable[str], used: set[str]) -> list[Doc]:
@@ -291,6 +294,10 @@ def load(
             if ignored:
                 log(f"{len(ignored)} files in {src} left out because Git ignores them (--no-gitignore reads them)")
             found = [f for f in kept if f not in ignored]
+            exports = {f for f in found if f.suffix.lower() == ".pdf" and _has_source(f, found)}
+            for f in sorted(exports):
+                log(f"{f} left out: there is a file with the same name in another format, probably its source")
+            found = [f for f in found if f not in exports]
             if not found:
                 raise LoadError(f"every documentation file in {src} is excluded or ignored by Git")
             for f in found:
