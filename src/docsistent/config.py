@@ -9,6 +9,7 @@ ALLOWED = (
     "baseline",
     "batch-chars",
     "check-urls",
+    "compare",
     "crawl",
     "exclude",
     "fail-on",

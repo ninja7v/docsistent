@@ -23,3 +23,10 @@ done
 for f in scaling admin config debugging; do
   get $raw/redis/docs/main/content/operate/oss_and_stack/management/$f.md real/more/redis-$f.md
 done
+
+# Thousands of pages about other subjects, for bench/recall.py --among bench/real/noise
+mkdir -p real/noise
+curl -fsSL https://codeload.github.com/django/django/tar.gz/refs/heads/main |
+  tar xz -C real/noise --wildcards --strip-components=1 '*/docs/*.txt'
+curl -fsSL https://codeload.github.com/kubernetes/website/tar.gz/refs/heads/main |
+  tar xz -C real/noise --wildcards --strip-components=1 '*/content/en/docs/*.md'

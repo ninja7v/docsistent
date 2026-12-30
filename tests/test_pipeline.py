@@ -7,6 +7,7 @@ from docsistent.document import Doc, locate
 from docsistent.llm import LLMError, Unavailable
 from docsistent.logic import Conflict, Rule, Theory, Var
 from docsistent.pipeline import Checker, Claim, Evidence, Finding, Result, TooLarge, merge
+from docsistent.related import Index
 from docsistent.report import FORMATS, basis
 
 DOCS = [
@@ -199,11 +200,70 @@ def test_large_sets_are_read_so_every_pair_meets(monkeypatch):
             return {"findings": []}
 
     docs = [Doc(f"d{i}", ["x" * 90] * 4) for i in range(5)] + [Doc("big", [f"{n} " + "y" * 88 for n in range(20)])]
-    Checker(R(), max_batches=99).run(docs)
+    Checker(R(), max_batches=99, compare="all").run(docs)
     names = [d.name for d in docs]
     assert all(any(f'"{a}"' in p and f'"{b}"' in p for p in seen) for a in names for b in names)
     # Every line of the oversized document is read.
     assert all(any(f"{n} yy" in p for p in seen) for n in range(20))
+
+
+def test_a_huge_set_is_read_once_with_related_excerpts():
+    colours = ["red", "green", "blue", "amber", "violet", "teal", "olive", "coral"]
+    docs = [
+        Doc(
+            f"{c}/guide.md",
+            [
+                f"# The {c} engine",
+                *(f"Text {c} {c}{n} about nothing else." for n in range(12)),
+                "",
+                "## Other",
+                "",
+                f"The {colours[i - 1]} engine retries {i} times before it stops.",
+            ],
+        )
+        for i, c in enumerate(colours)
+    ]
+    seen = []
+
+    class R(Fake):
+        def ask(self, system, prompt, *a, **k):
+            seen.append(prompt)
+            return {"findings": []}
+
+    size = 2000
+    res = Checker(R(), max_batches=99, batch_chars=size).run(docs)
+    assert res.stats["compared"] == "related excerpts"
+    for i, c in enumerate(colours):
+        (own,) = [p for p in seen if f'<document name="{c}/guide.md">' in p]  # read in full only once
+        before, excerpts = own.split(P.EXCERPTS)
+        assert f"{c}11 about" in before
+        # What another document says about this engine comes along, with its line and its place.
+        other = colours[(i + 1) % 8]
+        assert f'<document name="{other}/guide.md" excerpts="yes">' in excerpts
+        assert f"[section: The {other} engine > Other]" in excerpts and f"\nThe {c} engine retries" in excerpts
+    assert all(len(p) < size * 2 for p in seen)
+
+
+def test_the_cheaper_way_to_compare_is_chosen():
+    def related(count, compare="auto"):
+        docs = [Doc(f"{n}.md", [f"word{chr(97 + n)} text"] * 45) for n in range(count)]
+        batches = Checker(None, batch_chars=1100, compare=compare).batches(docs)
+        assert {c.doc.name for b in batches for c in b if not c.excerpt} == {d.name for d in docs}
+        return any(c.excerpt for b in batches for c in b)
+
+    assert not related(1) and not related(1, "related") and not related(4)
+    assert related(8) and related(4, "related") and not related(8, "all")
+
+
+def test_versions_of_a_document_do_not_hide_the_others():
+    line = "The upload limit of the archive server is {} files per user and day, for every kind of account."
+    versions = [Doc(f"v{n}.md", ["# Limits", line.format(5 + n // 3)]) for n in range(6)]
+    other = Doc("faq.md", ["# Questions", "How many files can a user send to the archive server? The limit is 9."])
+    index = Index([*versions, other])
+    found = sorted(index.like(0, {0}))
+    names = [index.chunks[m].doc.name for _, _, m in found]
+    assert not {"v1.md", "v2.md"} & set(names)  # say the same, so they cannot contradict
+    assert names[0] in ("v3.md", "v4.md", "v5.md") and names[1] == "faq.md"  # one version, then something else
 
 
 def test_partial_failure_is_reported_and_total_failure_raises():

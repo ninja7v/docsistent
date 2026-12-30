@@ -105,6 +105,14 @@ def parser() -> argparse.ArgumentParser:
         "lower it for models with a small context",
     )
     p.add_argument(
+        "--compare",
+        choices=("auto", "all", "related"),
+        default="auto",
+        help="how a set that is too large for one call is read: 'all' brings every pair of passages together, "
+        "'related' reads each document once with the most similar excerpts from all others; "
+        "'auto' takes the one that sends less",
+    )
+    p.add_argument(
         "--second-reader",
         metavar="MODEL",
         help="another model of the same backend that also reads everything, or 'none'; it finds other things "
@@ -150,19 +158,26 @@ def _reading(a: argparse.Namespace) -> tuple[int, tuple[str | None, ...]]:
     return max(2000, size), readers
 
 
-def _preview(docs: list[Doc], a: argparse.Namespace) -> str:
+def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
     out = [f"{len(d.text):>12,}  {d.name}" for d in docs]
     out.append(f"{sum(len(d.text) for d in docs):>12,}  characters in {len(docs)} documents")
     if a.mode == "links":
         return "\n".join([*out, "", "Checking links makes no model calls."])
     passes = max(1, a.passes)
     size, readers = _reading(a)
-    batches = Checker(None, batch_chars=size).batches(docs)
+    batches = Checker(None, batch_chars=size, compare=a.compare, log=log).batches(docs)
     times = passes * len(readers)
     calls, sent = len(batches) * times, sum(chars(c) for b in batches for c in b) * times
     out += ["", f"Reading: {calls} large call{'s' * (calls != 1)}, {sent:,} characters in total."]
+    if any(c.excerpt for b in batches for c in b):
+        out.append("Every document is read once, together with the most similar excerpts from all the others.")
+    if len(readers) > 1 and len(batches) > 1:
+        out.append("Two models read everything; --second-reader none leaves one out, which costs less but finds less.")
     if calls > a.max_batches:
-        out.append(f"That is over the limit of {a.max_batches}, so the check would be refused. See --max-batches.")
+        out.append(
+            f"That is over the limit of {a.max_batches}, so the check would be refused. "
+            f"Accept it with --max-batches {calls}."
+        )
     out.append(
         "Judging and proving add smaller calls for every suspicion"
         + (", and deep mode many more for every claim." if a.mode == "deep" else ".")
@@ -221,7 +236,7 @@ def _run(a: argparse.Namespace) -> int:
             log("the crawl found no further pages; start from a page higher up, such as the table of contents")
         log(f"{len(docs)} documents, {sum(len(d.text) for d in docs):,} characters")
         if a.dry_run:
-            print(clean(_preview(docs, a)))
+            print(clean(_preview(docs, a, log)))
             for w in missing:
                 log(f"warning: {w}")
             return 0
@@ -230,7 +245,9 @@ def _run(a: argparse.Namespace) -> int:
         else:
             size, readers = _reading(a)
             llm = LLM(a.backend, a.model, None if a.no_cache else CACHE, a.base_url)
-            res = Checker(llm, a.mode, max(1, a.passes), max(1, a.workers), a.max_batches, log, size, readers).run(docs)
+            res = Checker(
+                llm, a.mode, max(1, a.passes), max(1, a.workers), a.max_batches, log, size, readers, a.compare
+            ).run(docs)
             res.stats |= {
                 "calls": llm.calls,
                 "cached_calls": llm.cached,

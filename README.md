@@ -80,8 +80,29 @@ docsistent docs/ --format md -o report.md           # also: json, sarif
 docsistent docs/ --mode links --check-urls          # also request the web addresses
 ```
 
+### Checking many documents together
+
+Docsistent compares the documents **with each other**, not only each one with itself.
+Give it all the folders, files and pages that should agree:
+
+```sh
+docsistent handbook/ specs/ manuals/*.pdf https://example.com/docs/ --crawl 200 --dry-run
+```
+
+`--dry-run` is free. It shows how many large calls the check needs and roughly what they cost.
+More than 10 are refused until you accept them with `--max-batches N`.
+
+| Size of the set | How it is compared |
+|---|---|
+| Fits in one call (up to about 1.5 million characters with the newest models) | Everything is read together. |
+| A few times larger | In overlapping parts, so that every pair of passages meets. |
+| Larger still, up to thousands of documents | Every document is read once, together with the most similar excerpts from all the others. A search on your computer picks them, without AI. |
+
+The last way sends about 3 times the text, however large the set is.
+It can miss a contradiction between statements that share few words; `--compare all` compares everything, at a much higher price.
+
 Answers are cached in `.docsistent/cache`, so an interrupted run resumes where it stopped and an unchanged set costs nothing to check again.
-Changing any file repeats the reading step for the batch it is in.
+Changing a file repeats the reading step for the parts it is in or is compared with, and possibly for the parts after it.
 
 ## What it can read
 
@@ -122,6 +143,7 @@ Other file types are refused.
 | `--mode deep` | Also translates every claim and lets the solver search. Slow and costly, little extra. |
 | `--fail-on gap` | Least serious verdict that makes the exit code 1: `contradiction` (default), `gap` (includes broken links; default with `--mode links`), `ambiguous`, `never`. |
 | `--batch-chars N` | Characters read at once, 600,000 by default. The newest models of most providers get more, 1.5 for every token they accept: about 1,500,000 for a limit of 1 million tokens. This does not apply to coding agents other than Claude Code. Raise it if your model can read more, lower it if it has a small context. |
+| `--compare related` | How [large sets](#checking-many-documents-together) are compared: `all`, `related` or `auto` (default), which takes the one that sends less text. |
 | `--second-reader MODEL` | Another model of the same provider that also reads everything, because two models miss different things. `none` switches it off. Only the default Claude model has one by default. |
 | `--check-urls` | Also requests the web addresses that local files link to. Only the answers 404 and 410 count as broken; other failures are mentioned on the terminal. |
 | `--baseline FILE` | Hides the findings accepted in this file, see [below](#accepting-findings). |
@@ -158,7 +180,7 @@ baseline = "docsistent-baseline.json"
 fail-on = "gap"
 ```
 
-Also possible: `batch-chars`, `check-urls`, `crawl`, `format`, `gitignore`, `max-batches`, `mode`, `model`, `passes`, `second-reader`, `workers`.
+Also possible: `batch-chars`, `check-urls`, `compare`, `crawl`, `format`, `gitignore`, `max-batches`, `mode`, `model`, `passes`, `second-reader`, `workers`.
 `backend`, `base-url`, `output` and `smt-dir` are refused, so that a repository you downloaded cannot choose who receives your documents or which files are written.
 
 ### In GitHub Actions
@@ -304,8 +326,8 @@ Good to know:
    The model points out findings that describe the same mistake, and only one of them is kept.
    The rest are sorted by verdict and severity.
 
-Sets over the size of `--batch-chars` are read in overlapping batches so that every pair of passages is still seen together.
-Cost grows with the square of the size beyond that, so a run that needs more than 10 large calls, counting both readers, is refused unless you raise `--max-batches`.
+Sets over the size of `--batch-chars` are read in [several parts](#checking-many-documents-together).
+A run that needs more than 10 large calls, counting both readers, is refused unless you raise `--max-batches`.
 
 <details>
 <summary><b>Why not Lean, or a solver alone?</b></summary>
@@ -345,6 +367,18 @@ Judging and proving come on top of these prices.
 The mistakes in the manuals were not planted, so nobody knows how many there are.
 The 25 are those that any run has found so far: 21 by an earlier full check with Opus in smaller batches, and 4 that turned up while measuring these readers.
 Compare the rows with each other, and do not take 22 of 25 for a share of all mistakes.
+
+For sets that are too large for that, `bench/recall.py` measures whether the search for excerpts puts both sides of a known contradiction in the same call.
+It makes no AI calls, so it does not show whether the model then notices them:
+
+| Documents | Read per call | Contradictions brought together |
+|---|---|---|
+| huge, 1.0M chars | 200,000 | 90% |
+| | 50,000 | 78% |
+| huge among 2,475 pages about other software, 24M chars | 300,000 | 87% |
+
+In a trial with six slightly different versions of every page, 71% came together: many versions of the same text make the search less sure.
+Exclude old versions that do not have to agree.
 
 <details>
 <summary><b>More about these numbers</b></summary>
@@ -407,6 +441,7 @@ uv run pytest                                  # offline, no AI calls
 uv run ruff format                             # format the code
 uv run ruff check --fix                        # find mistakes, fix the simple ones
 sh bench/fetch.sh                              # download the benchmark documents
+uv run python bench/recall.py huge 200000      # does the search find related excerpts? Free, needs saved answers
 uv run python bench/bench.py redis             # or httpx, big, huge; see the table for the cost, add --backend for another model
 ```
 

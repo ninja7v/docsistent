@@ -75,6 +75,15 @@ def accepted(r: Result) -> list[str]:
 CAVEAT = "An empty report does not prove the documentation correct: contradictions can be missed."
 
 
+def caveat(r: Result) -> str:
+    if r.stats.get("compared") != "related excerpts":
+        return CAVEAT
+    return (
+        f"{CAVEAT} The set was too large to compare everything with everything, so each document was compared "
+        "with the most similar excerpts from the others."
+    )
+
+
 def text(r: Result, verbose: bool = False) -> str:
     out = []
     for f in r.findings:
@@ -109,14 +118,14 @@ def text(r: Result, verbose: bool = False) -> str:
             out.append(f"  and {len(r.images) - len(shown)} more (-v shows all)")
         out.append("")
     out += [f"⚠️ warning: {w}" for w in r.warnings]
-    out += [f"{summary_icon(r)} {summary(r)}"] + ([] if r.links_only else [CAVEAT])
+    out += [f"{summary_icon(r)} {summary(r)}"] + ([] if r.links_only else [caveat(r)])
     # Quotes come from the documents, which must not be able to control the terminal.
     return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", "\n".join(out))
 
 
 def markdown(r: Result, verbose: bool = False) -> str:
     out = ["# Documentation consistency report", "", f"{summary_icon(r)} {summary(r)}.", ""]
-    out += [] if r.links_only else [f"_{CAVEAT}_", ""]
+    out += [] if r.links_only else [f"_{caveat(r)}_", ""]
     out += [f"> ⚠️ Warning: {w}\n" for w in r.warnings]
     for i, f in enumerate(r.findings, 1):
         verdict, severity = icons(f)

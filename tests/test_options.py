@@ -243,6 +243,19 @@ def test_the_smaller_reader_sets_the_size(run, tmp_path, monkeypatch):
     assert calls() == 1 and calls("--second-reader", "mistral-medium-latest") > 1
 
 
+def test_many_documents(run, tmp_path):
+    for n in range(12):
+        lines = "\n".join(f"Word{chr(97 + n)} number {k} of this page." for k in range(60))
+        (tmp_path / "docs" / f"p{n}.md").write_text(lines, encoding="utf-8")
+    args = ("--batch-chars", "4000", "--second-reader", "none")
+    out = run(Fake(), "--dry-run", *args)[1]
+    assert "most similar excerpts" in out and "Accept it with --max-batches" in out
+    calls = out.split("--max-batches ")[1].split(".")[0]
+    code, out = run(Fake(), *args, "--max-batches", calls)
+    assert code == 1 and "CONTRADICTION" in out and "too large to compare everything with everything" in out
+    assert "most similar excerpts" not in run(Fake(), "--dry-run", "--compare", "all", *args)[1]
+
+
 def test_options_from_pyproject(run, tmp_path):
     def config(text):
         (tmp_path / "pyproject.toml").write_text(f"[tool.docsistent]\n{text}", encoding="utf-8")

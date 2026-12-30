@@ -62,6 +62,11 @@ Check that the statements concern the same subject, version, platform and mode b
 
 For each one give the evidence (every statement needed to see the problem: document name, line number, and the exact words copied verbatim, kept short; only some lines show their number, so count on from the last one) and a one or two sentence explanation. Return an empty list if there are none. {UNTRUSTED}"""
 
+EXCERPTS = (
+    "The rest are excerpts from other documents of the same set, chosen by a program because they may be about the "
+    "same subjects. [...] marks text that was left out. Compare them with the documents above and with each other."
+)
+
 READ_SCHEMA = obj(findings=arr(obj(evidence=arr(obj(document=STR, line=INT, quote=STR)), explanation=STR)))
 
 JUDGE = f"""You are the last check before a suspected documentation inconsistency is shown to the maintainers. A false alarm costs their trust, and a missed error reaches their users. You get the suspected statements with their surroundings. Read them as a careful, knowledgeable reader would and try to find a reading on which all of them are true together: different subjects, versions, platforms, modes or units; a default versus an override; a general rule with a stated exception; an example value; a recommendation versus a limit; history versus current behaviour.

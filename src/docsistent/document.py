@@ -104,6 +104,7 @@ class Chunk:
     doc: Doc
     start: int
     end: int
+    excerpt: bool = False  # only here to be compared with other documents
 
 
 def chunk(doc: Doc, max_chars: int = 9000) -> list[Chunk]:

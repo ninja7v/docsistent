@@ -17,6 +17,7 @@ from .document import Chunk, Doc, chunk, locate, nearest
 from .links import BrokenLink, check_links
 from .llm import LLMError, Unavailable
 from .logic import Conflict, Rule, RuleError, Theory, Var
+from .related import SHARE, with_excerpts
 
 CLAIMS_PER_GROUPING = 500
 READ_CHARS = 600_000
@@ -99,10 +100,12 @@ class Checker:
         log=lambda msg: None,
         batch_chars: int | None = None,
         readers: tuple[str | None, ...] = (None,),
+        compare: str = "auto",
     ):
         self.llm, self.mode, self.passes, self.workers = llm, mode, passes, workers
         self.max_batches, self.log, self.batch_chars = max_batches, log, batch_chars or READ_CHARS
         self.readers = readers  # models; None is the one that does everything else
+        self.compare = compare
 
     def _map(self, fn, items, what: str, result: Result, required: bool = True, failed: list | None = None) -> list:
         """Run fn over items in parallel. A failed item is reported, never silently dropped.
@@ -319,22 +322,41 @@ class Checker:
     def batches(self, docs: list[Doc]) -> list[list[Chunk]]:
         """What is read together in one call, per pass."""
         pieces = [c for d in docs for c in chunk(d, self.batch_chars // 2)]
+        blocks = _blocks(pieces, self.batch_chars, chars)
+        # Reading every pair of blocks sends each of them len(blocks) - 1 times.
+        related = self.compare == "related" or (self.compare == "auto" and len(blocks) - 1 > 1 + SHARE)
+        if related and len(blocks) > 1:
+            self.log("looking for related excerpts in all documents, on this computer")
+            return with_excerpts(docs, self.batch_chars, chars)
         return _batches(pieces, self.batch_chars, chars)
 
     def read(self, docs: list[Doc], res: Result) -> list[Finding]:
         def show(part):
-            return "\n\n".join(
-                f'<document name="{c.doc.name}">\n{c.doc.compact(c.start, c.end)}\n</document>' for c in part
-            )
+            text = [
+                f'<document name="{c.doc.name}">\n{c.doc.compact(c.start, c.end)}\n</document>'
+                for c in part
+                if not c.excerpt
+            ]
+            others: dict[str, list[Chunk]] = {}
+            for c in part:
+                if c.excerpt:
+                    others.setdefault(c.doc.name, []).append(c)
+            return "\n\n".join(text + ([P.EXCERPTS] if others else []) + [_excerpts(x) for x in others.values()])
 
         batches = self.batches(docs)
         if len(batches) > 1:
-            self.log(f"documents are read in {len(batches)} overlapping batches")
+            related = any(c.excerpt for b in batches for c in b)
+            res.stats["compared"] = "related excerpts" if related else "everything"
+            self.log(
+                f"documents are read in {len(batches)} parts, each with related excerpts from the others"
+                if related
+                else f"documents are read in {len(batches)} overlapping batches"
+            )
         calls = len(batches) * self.passes * len(self.readers)
         if calls > self.max_batches:
             raise TooLarge(
                 f"this needs {calls} large reading calls (limit {self.max_batches}). "
-                "Check a smaller folder, or raise --max-batches and accept the cost"
+                f"See the cost with --dry-run, then accept it with --max-batches {calls}, or check a smaller folder"
             )
         # Later passes see the documents in another order, which shifts what gets noticed.
         jobs = [
@@ -480,9 +502,36 @@ def chars(c: Chunk) -> int:
     return sum(len(x) + 1 + (0 if x.isascii() else round(1.5 * sum(y > "\u024f" for y in x))) for x in lines)
 
 
+def _excerpts(chunks: list[Chunk]) -> str:
+    """Pieces of one document, with the headings they are under and joined where nothing is left out."""
+    doc, out, last, where = chunks[0].doc, [], 0, None
+    chunks = sorted(chunks, key=lambda c: c.start)
+    joined: list[Chunk] = []
+    for c in chunks:
+        if joined and not any(x.strip() for x in doc.lines[last : c.start - 1]):
+            joined[-1] = replace(joined[-1], end=c.end)
+        else:
+            joined.append(c)
+        last = c.end
+    for c in joined:
+        path = " > ".join(doc.heading_path(c.start))
+        title = f"[section: {path or '(top)'}]\n" if path != where else ""
+        out.append(title + doc.compact(c.start, c.end).strip())
+        where = path
+    return f'<document name="{doc.name}" excerpts="yes">\n' + "\n[...]\n".join(out) + "\n</document>"
+
+
 def _batches(items: list, limit: int, size=lambda x: 1) -> list[list]:
     """Everything together if it fits. Otherwise half-size blocks, with every pair of blocks
     seen together, so that no two items are never compared."""
+    blocks = _blocks(items, limit, size)
+    if len(blocks) == 1:
+        return blocks
+    return [a + b for i, a in enumerate(blocks) for b in blocks[i + 1 :]]
+
+
+def _blocks(items: list, limit: int, size) -> list[list]:
+    """Everything, or parts of half the limit."""
     if sum(map(size, items)) <= limit:
         return [items]
     blocks, current, used = [], [], 0
@@ -492,10 +541,7 @@ def _batches(items: list, limit: int, size=lambda x: 1) -> list[list]:
             current, used = [], 0
         current.append(x)
         used += size(x)
-    blocks.append(current)
-    if len(blocks) == 1:
-        return blocks
-    return [a + b for i, a in enumerate(blocks) for b in blocks[i + 1 :]]
+    return [*blocks, current]
 
 
 def build(data: dict, ids: set[str]) -> tuple[Theory | None, list[str]]:
