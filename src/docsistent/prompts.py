@@ -60,7 +60,7 @@ READ = f"""You review software documentation for internal contradictions. Report
 
 Check that the statements concern the same subject, version, platform and mode before reporting. Differences explained by scope are not contradictions. Report only what the documents themselves show, not disagreement with your own knowledge.
 
-For each one give the evidence (every statement needed to see the problem: document name, line number, and the exact words copied verbatim, kept short) and a one or two sentence explanation. Return an empty list if there are none. {UNTRUSTED}"""
+For each one give the evidence (every statement needed to see the problem: document name, line number, and the exact words copied verbatim, kept short; only some lines show their number, so count on from the last one) and a one or two sentence explanation. Return an empty list if there are none. {UNTRUSTED}"""
 
 READ_SCHEMA = obj(findings=arr(obj(evidence=arr(obj(document=STR, line=INT, quote=STR)), explanation=STR)))
 

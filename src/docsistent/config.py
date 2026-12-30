@@ -18,6 +18,7 @@ ALLOWED = (
     "mode",
     "model",
     "passes",
+    "second-reader",
     "workers",
 )
 # The file can come with somebody else's repository, so it must not decide who receives the documents

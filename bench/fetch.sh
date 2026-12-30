@@ -16,3 +16,10 @@ get $raw/redis/redis/unstable/redis.conf real/redis/redis.conf.txt
 for f in configuration tasks workers calling routing optimizing; do
   get $raw/celery/celery/main/docs/userguide/$f.rst real/celery/$f.rst
 done
+# More pages for the largest set.
+for f in canvas monitoring periodic-tasks signals extending application debugging daemonizing security testing; do
+  get $raw/celery/celery/main/docs/userguide/$f.rst real/more/$f.rst
+done
+for f in scaling admin config debugging; do
+  get $raw/redis/docs/main/content/operate/oss_and_stack/management/$f.md real/more/redis-$f.md
+done

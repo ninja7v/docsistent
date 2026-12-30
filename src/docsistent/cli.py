@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import time
 import traceback
@@ -11,7 +12,7 @@ from .baseline import Baseline, BaselineError
 from .config import ConfigError, options
 from .document import Doc
 from .links import check_links, check_urls
-from .llm import BACKENDS, DEFAULT_MODEL, LLM, LLMError, Unavailable
+from .llm import BACKENDS, DEFAULT_MODEL, LLM, SECOND_READER, LLMError, Unavailable, reading_size
 from .load import LoadError, load
 from .pipeline import READ_CHARS, Checker, Result, TooLarge, chars
 from .report import FORMATS
@@ -99,9 +100,15 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--batch-chars",
         type=int,
-        default=READ_CHARS,
         metavar="N",
-        help=f"characters read at once (default {READ_CHARS}); lower it for models with a small context",
+        help=f"characters read at once (default {READ_CHARS}, or more for models known to manage it); "
+        "lower it for models with a small context",
+    )
+    p.add_argument(
+        "--second-reader",
+        metavar="MODEL",
+        help="another model of the same backend that also reads everything, or 'none'; it finds other things "
+        f"(default {SECOND_READER} with the default Claude model, otherwise none)",
     )
     p.add_argument("--workers", type=int, default=6)
     p.add_argument("--no-cache", action="store_true", help="ignore answers saved in .docsistent/cache")
@@ -130,14 +137,29 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
 
+def _reading(a: argparse.Namespace) -> tuple[int, tuple[str | None, ...]]:
+    """How much is read at once, and by which models."""
+    usual = a.backend in ("auto", "api", "cli") and a.model in (None, DEFAULT_MODEL)
+    second = a.second_reader or (SECOND_READER if usual else "none")
+    if second == (a.model or (DEFAULT_MODEL if usual else None)):  # it would give the same answer twice
+        second = "none"
+    if not re.fullmatch(r"\w[\w./:@\-\[\]]*", second):  # it is passed to other programs, and can come from a repository
+        raise LLMError(f"unexpected characters in the model name {second!r}")
+    readers = (None,) if second == "none" else (None, second)
+    size = a.batch_chars or min(reading_size(a.backend, m or a.model) or READ_CHARS for m in readers)
+    return max(2000, size), readers
+
+
 def _preview(docs: list[Doc], a: argparse.Namespace) -> str:
     out = [f"{len(d.text):>12,}  {d.name}" for d in docs]
     out.append(f"{sum(len(d.text) for d in docs):>12,}  characters in {len(docs)} documents")
     if a.mode == "links":
         return "\n".join([*out, "", "Checking links makes no model calls."])
     passes = max(1, a.passes)
-    batches = Checker(None, batch_chars=max(2000, a.batch_chars)).batches(docs)
-    calls, sent = len(batches) * passes, sum(chars(c) for b in batches for c in b) * passes
+    size, readers = _reading(a)
+    batches = Checker(None, batch_chars=size).batches(docs)
+    times = passes * len(readers)
+    calls, sent = len(batches) * times, sum(chars(c) for b in batches for c in b) * times
     out += ["", f"Reading: {calls} large call{'s' * (calls != 1)}, {sent:,} characters in total."]
     if calls > a.max_batches:
         out.append(f"That is over the limit of {a.max_batches}, so the check would be refused. See --max-batches.")
@@ -145,10 +167,11 @@ def _preview(docs: list[Doc], a: argparse.Namespace) -> str:
         "Judging and proving add smaller calls for every suspicion"
         + (", and deep mode many more for every claim." if a.mode == "deep" else ".")
     )
-    if a.backend in ("auto", "api", "cli") and a.model in (None, DEFAULT_MODEL) and a.mode == "standard":
-        # A line through the three benchmark runs in the README, which had 9 or 10 errors each.
+    claude = a.backend in ("auto", "api", "cli") and a.model in (None, DEFAULT_MODEL)
+    if claude and readers == (None, SECOND_READER) and a.mode == "standard":
+        # Reading a million characters with both models cost $2.50. Judging and proving ten findings costs up to $1.
         out.append(
-            f"Very rough cost: ${0.8 + 0.43 * sent / 100_000:.2f} at API list prices, judging by the benchmark runs. "
+            f"Very rough cost: ${1 + 0.13 * sent / 100_000:.2f} at API list prices, judging by a few measured runs. "
             "It depends on how much is found."
         )
     else:
@@ -205,16 +228,16 @@ def _run(a: argparse.Namespace) -> int:
         if a.mode == "links":
             res = Result(docs, links=check_links(docs), links_only=True)
         else:
+            size, readers = _reading(a)
             llm = LLM(a.backend, a.model, None if a.no_cache else CACHE, a.base_url)
-            res = Checker(
-                llm, a.mode, max(1, a.passes), max(1, a.workers), a.max_batches, log, max(2000, a.batch_chars)
-            ).run(docs)
+            res = Checker(llm, a.mode, max(1, a.passes), max(1, a.workers), a.max_batches, log, size, readers).run(docs)
             res.stats |= {
                 "calls": llm.calls,
                 "cached_calls": llm.cached,
                 "seconds": round(time.time() - start),
                 "backend": llm.backend,
                 "model": llm.model or "default",
+                "second_reader": readers[1] if len(readers) > 1 else None,
                 "tokens": llm.tokens,
                 "cost_by_stage": {k: round(v, 2) for k, v in llm.stage_cost.items()},
             }

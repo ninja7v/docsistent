@@ -16,8 +16,83 @@ from .errors import LLMError, Unavailable
 from .safe import which
 
 DEFAULT_MODEL = "claude-opus-5-6"
+# Reads everything a second time: two models miss different things, and one long text costs less than overlapping parts.
+SECOND_READER = "claude-sonnet-5-6"
+# Tokens that the newest models of each series accept as input, as documented by their providers in December 2026.
+# This can be less than the advertised context, which may include the answer. Other models get the usual size.
+INPUT_TOKENS = {
+    # Anthropic
+    "claude-fable-5-2": 1_000_000,
+    "claude-opus-5-6": 1_000_000,
+    "claude-sonnet-5-6": 1_000_000,
+    "claude-haiku-5-5": 1_000_000,
+    # OpenAI: 1,050,000 with an answer of up to 128,000
+    "gpt-6.3-astra": 922_000,
+    "gpt-6.2-sol": 922_000,
+    "gpt-6.1-terra": 922_000,
+    "gpt-6-luna": 922_000,
+    # Google
+    "gemini-4-carbon": 1_048_576,
+    "gemini-4-neon": 1_048_576,
+    "gemini-4-hydrogen": 1_048_576,
+    "gemini-helium": 1_048_576,
+    "gemini-3.8-flash": 1_048_576,
+    "gemini-3.5-flash-lite": 1_048_576,
+    # DeepSeek
+    "deepseek-flash": 1_000_000,
+    "deepseek-v4.1-flash": 1_000_000,
+    "deepseek-v4-pro": 1_000_000,
+    # Alibaba: 1,000,000 with the answer; this is the limit when the model thinks
+    "qwen4-max": 983_616,
+    "qwen3.7-plus": 983_616,
+    "qwen3.8-flash": 983_616,
+    # Moonshot AI
+    "kimi-k3.1-pro": 1_048_576,
+    "kimi-k3.1-pro-highspeed": 1_048_576,
+    "kimi-k3.2-flash": 1_048_576,
+    # Meta
+    "muse-wonder-1.0": 1_048_576,
+    "muse-spark-1.3": 1_048_576,
+    "muse-ember-1.1": 1_048_576,
+    # MiniMax
+    "minimax-m4": 1_000_000,
+    "minimax-m4-highspeed": 1_000_000,
+    "minimax-m3.1-flash": 1_000_000,
+    # Mistral
+    "mistral-5-flash": 1_000_000,
+    "mistral-5-nano": 1_000_000,
+    "mistral-large-4": 1_000_000,
+    "mistral-large-latest": 1_000_000,
+    # StepFun
+    "step-5": 1_000_000,
+    # xAI
+    "grok-4.7": 500_000,
+    # Xiaomi
+    "mimo-v2.6-pro": 1_000_000,
+    "mimo-v2.6-flash": 1_000_000,
+    # Z.ai
+    "glm-5.4": 1_000_000,
+    "glm-5.3-flash": 1_000_000,
+    "glm-5.3-flashx": 1_000_000,
+}
+CHARS_PER_TOKEN = 1.5  # English has 2.5 to 4, but tables and code have fewer, and the answer needs room too
 AT = "\uff20"  # a wide @, which models read as @ and programs do not
 BACKENDS = ("auto", "api", "cli", *agents.AGENTS, *chat.PROVIDERS)
+
+
+def reading_size(backend: str, model: str | None) -> int | None:
+    """How many characters the model can read at once, if it is known to manage more than usual.
+
+    Coding agents and local servers set limits of their own, whatever the model can do.
+    """
+    if backend in ("auto", "api", "cli"):
+        model = model or DEFAULT_MODEL
+    elif backend in agents.AGENTS or backend in ("ollama", "openai-compatible"):
+        return None
+    # OpenRouter writes vendor/model:variant, with a dot where Anthropic has a dash.
+    name = (model or "").rsplit("/", 1)[-1].split(":")[0].lower().replace(".", "-")
+    tokens = next((n for known, n in INPUT_TOKENS.items() if known.replace(".", "-") == name), None)
+    return int(tokens * CHARS_PER_TOKEN) if tokens else None
 
 
 def obj(**props) -> dict:
@@ -105,8 +180,17 @@ class LLM:
                     "install the native version or use the API backend"
                 )
 
-    def ask(self, system: str, prompt: str, schema: dict, effort: str = "medium", stage: str = "") -> dict:
-        parts = [self.model, effort, system, prompt, schema]
+    def ask(
+        self,
+        system: str,
+        prompt: str,
+        schema: dict,
+        effort: str = "medium",
+        stage: str = "",
+        model: str | None = None,
+    ) -> dict:
+        model = model or self.model
+        parts = [model, effort, system, prompt, schema]
         if self.backend not in ("api", "cli"):
             parts += [self.backend, self.base_url]
         key = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
@@ -123,11 +207,11 @@ class LLM:
         for attempt in (1, 2):
             try:
                 if self.backend in ("api", *chat.PROVIDERS):
-                    data = call(system, prompt, schema, effort, stage)
+                    data = call(system, prompt, schema, effort, stage, model)
                 else:
                     # Claude Code, Grok Build, Copilot and Hermes replace @path in a prompt by that file, even with
                     # all tools off, so a document could send any local file to the provider.
-                    data = call(system, prompt.replace("@", AT), schema, effort, stage)
+                    data = call(system, prompt.replace("@", AT), schema, effort, stage, model)
                     data = json.loads(json.dumps(data, ensure_ascii=False).replace(AT, "@"))
                 break
             except LLMError as e:
@@ -143,7 +227,7 @@ class LLM:
             tmp.replace(file)
         return data
 
-    def _other(self, system, prompt, schema, effort, stage) -> dict:
+    def _other(self, system, prompt, schema, effort, stage, model) -> dict:
         source = agents.AGENTS.get(self.backend) or chat.PROVIDERS[self.backend]
         if not source.enforces_schema:
             system += (
@@ -151,19 +235,19 @@ class LLM:
                 f"{json.dumps(schema)}"
             )
         if self.backend in agents.AGENTS:
-            return parse(agents.call(self.backend, self._exe, self.model, system, prompt, schema, effort), schema)
-        text, usage = chat.call(self.backend, self.base_url, self.model, system, prompt, schema)
+            return parse(agents.call(self.backend, self._exe, model, system, prompt, schema, effort), schema)
+        text, usage = chat.call(self.backend, self.base_url, model, system, prompt, schema)
         with self._lock:
             self.tokens[0] += usage.get("prompt_tokens") or 0
             self.tokens[1] += usage.get("completion_tokens") or 0
         return parse(text, schema)
 
-    def _api(self, system, prompt, schema, effort, stage) -> dict:
+    def _api(self, system, prompt, schema, effort, stage, model) -> dict:
         import anthropic
 
         try:
             with self._client.beta.messages.stream(
-                model=self.model,
+                model=model,
                 max_tokens=64000,
                 system=system,
                 messages=[{"role": "user", "content": prompt}],
@@ -195,7 +279,7 @@ class LLM:
                 return data
         raise LLMError("the model returned invalid JSON")
 
-    def _cli(self, system, prompt, schema, effort, stage) -> dict:
+    def _cli(self, system, prompt, schema, effort, stage, model) -> dict:
         # No tools, no user settings, neutral folder: the documents are untrusted input.
         cmd = [
             self._exe,
@@ -207,7 +291,7 @@ class LLM:
             "--no-session-persistence",
             "--disable-slash-commands",
             "--model",
-            self.model,
+            model,
             "--effort",
             effort,
             "--system-prompt",
@@ -227,6 +311,8 @@ class LLM:
                     encoding="utf-8",
                     errors="replace",
                     cwd=cwd,
+                    # It would store every prompt for an hour at twice the price, and no two prompts here are alike.
+                    env=os.environ | {"DISABLE_PROMPT_CACHING": "1"},
                     timeout=900,
                     check=False,
                 )

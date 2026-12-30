@@ -3,7 +3,7 @@ import json
 import pytest
 
 from docsistent import prompts as P
-from docsistent.document import Doc
+from docsistent.document import Doc, locate
 from docsistent.llm import LLMError, Unavailable
 from docsistent.logic import Conflict, Rule, Theory, Var
 from docsistent.pipeline import Checker, Claim, Evidence, Finding, Result, TooLarge, merge
@@ -20,9 +20,11 @@ class Fake:
 
     def __init__(self, second="timeout == 60", verdict="contradiction", fail=(), prove=True):
         self.second, self.verdict, self.fail, self.prove, self.seen = second, verdict, fail, prove, []
+        self.models = []
 
-    def ask(self, system, prompt, schema, effort="medium", stage=""):
+    def ask(self, system, prompt, schema, effort="medium", stage="", model=None):
         self.seen.append(system)
+        self.models.append(model)
         if system in self.fail:
             raise LLMError("boom")
         if system == P.EXTRACT:
@@ -86,7 +88,7 @@ def test_proof_translation_does_not_reveal_the_suspicion():
     prompts = []
 
     class Spy(Fake):
-        def ask(self, system, prompt, schema, *a):
+        def ask(self, system, prompt, schema, *a, **k):
             prompts.append((system, prompt))
             if system == P.FORMALISE:
                 return {
@@ -96,7 +98,7 @@ def test_proof_translation_does_not_reveal_the_suspicion():
                         {"claim": 2, "when": "True", "then": "t == 60"},
                     ],
                 }
-            return super().ask(system, prompt, schema, *a)
+            return super().ask(system, prompt, schema, *a, **k)
 
     (f,) = Checker(Spy()).run(DOCS).findings
     assert f.proved and f.smt2 and f.evidence[1].rules == ["True -> t == 60"]
@@ -117,7 +119,7 @@ def test_deep_mode_merges_routes_and_repairs_bad_rules():
 
 def test_misquoted_evidence_shows_the_real_line():
     class Misquote(Fake):
-        def ask(self, system, prompt, *a):
+        def ask(self, system, prompt, *a, **k):
             if system == P.READ:
                 return {
                     "findings": [
@@ -126,10 +128,63 @@ def test_misquoted_evidence_shows_the_real_line():
                         {"explanation": "z", "evidence": [{"document": "zzz", "line": 1, "quote": "wrong words"}]},
                     ]
                 }
-            return super().ask(system, prompt, *a)
+            return super().ask(system, prompt, *a, **k)
 
     (f,) = Checker(Misquote()).run(DOCS).findings
     assert f.evidence[0].quote == "The default timeout is 30 seconds."
+
+
+def test_misquoted_evidence_is_searched_around_the_line():
+    lines = ["Intro.", "", "The limit is 5 files per user.", "Other text entirely.", "", "The end of it."]
+    c = Checker(Fake())
+    c.by_name = {"a.md": Doc("a.md", lines)}
+    e = {"document": "a.md", "line": 6, "quote": "limit is 5 files for each user"}  # numbers are estimated
+    assert c._evidence(e, Result([])).line == 3
+
+
+def test_a_quote_is_found_although_the_document_is_named_wrongly():
+    c = Checker(Fake())
+    c.by_name = {
+        "x/a.md": Doc("x/a.md", ["Nothing.", "The limit is 5 files."]),
+        "x/b.md": Doc("x/b.md", ["The limit is 9 files.", "On both pages."]),
+        "y/b.md": Doc("y/b.md", ["On both pages."]),
+    }
+
+    def place(document, quote):
+        e = c._evidence({"document": document, "line": 1, "quote": quote}, Result([]))
+        return e and (e.doc, e.line)
+
+    assert place("y/a.md", "The limit is 5 files.") == ("x/a.md", 2)  # wrong folder
+    assert place("y/b.md", "The limit is 9 files.") == ("x/b.md", 1)  # the folder of another file
+    assert place("z/c.md", "On both pages.") is None  # which one?
+    assert place("z/c.md", "5 files.") is None  # too short to be sure
+
+
+def test_the_document_is_kept_if_the_quote_cannot_be_placed_in_another():
+    c = Checker(Fake())
+    long = [f"word number {n}" for n in range(20)]  # more lines than a quote may have
+    c.by_name = {"a.md": Doc("a.md", ["The limit is 5 files."]), "b.md": Doc("b.md", long)}
+    for quote in (" ".join(long), "-" * 20):
+        e = c._evidence({"document": "a.md", "line": 1, "quote": quote}, Result([]))
+        assert (e.doc, e.quote) == ("a.md", "The limit is 5 files.")
+
+
+def test_reading_text_is_short_but_keeps_every_word():
+    lines = [
+        "# T",
+        "",
+        "",
+        "a   b",
+        "  code  x",
+        "Contents . . . . . . . . 12",
+        "=" * 60,
+        *(f"line {n}" for n in range(12)),
+    ]
+    doc = Doc("a.md", lines)
+    text = doc.compact(1, len(lines))
+    assert text.startswith("1| # T\n\na b\n  code x\nContents ... 12\n===\nline 0")
+    assert "\n13| line 5\n" in text and text.count("| ") == 2  # every tenth line that has text
+    assert locate(doc, "Contents ... 12") == (6, 6) and locate(doc, "a b") == (4, 4)
 
 
 def test_large_sets_are_read_so_every_pair_meets(monkeypatch):
@@ -139,16 +194,16 @@ def test_large_sets_are_read_so_every_pair_meets(monkeypatch):
     seen = []
 
     class R(Fake):
-        def ask(self, system, prompt, *a):
+        def ask(self, system, prompt, *a, **k):
             seen.append(prompt)
             return {"findings": []}
 
-    docs = [Doc(f"d{i}", ["x" * 90] * 4) for i in range(5)] + [Doc("big", ["y" * 90] * 20)]
+    docs = [Doc(f"d{i}", ["x" * 90] * 4) for i in range(5)] + [Doc("big", [f"{n} " + "y" * 88 for n in range(20)])]
     Checker(R(), max_batches=99).run(docs)
     names = [d.name for d in docs]
     assert all(any(f'"{a}"' in p and f'"{b}"' in p for p in seen) for a in names for b in names)
     # Every line of the oversized document is read.
-    assert all(any(f"\n{n}| y" in p for p in seen) for n in range(1, 21))
+    assert all(any(f"{n} yy" in p for p in seen) for n in range(20))
 
 
 def test_partial_failure_is_reported_and_total_failure_raises():
@@ -170,7 +225,7 @@ def test_grouping_large_sets_covers_every_pair(monkeypatch):
     batches = []
 
     class G:
-        def ask(self, system, prompt, *a):
+        def ask(self, system, prompt, *a, **k):
             batches.append({int(x.split(".")[0]) for x in prompt.splitlines()})
             return {"groups": []}
 
@@ -244,7 +299,7 @@ def test_failed_proof_keeps_the_finding():
 )
 def test_unrelated_solver_results_do_not_prove_a_contradiction(rules):
     class L(Fake):
-        def ask(self, system, prompt, *a):
+        def ask(self, system, prompt, *a, **k):
             if system == P.FORMALISE:
 
                 def v(n, s):
@@ -254,7 +309,7 @@ def test_unrelated_solver_results_do_not_prove_a_contradiction(rules):
                     "variables": [v("t", "int"), v("a", "bool")],
                     "rules": [{"claim": c, "when": w, "then": t} for c, w, t in rules],
                 }
-            return {"duplicates": []} if system == P.SAME else super().ask(system, prompt, *a)
+            return {"duplicates": []} if system == P.SAME else super().ask(system, prompt, *a, **k)
 
     (f,) = [f for f in Checker(L()).run(DOCS).findings if len(f.evidence) == 2]
     assert not f.proved
@@ -279,7 +334,7 @@ def test_deduplicate_keeps_the_most_serious_verdict():
 
 def test_gap_is_not_proved_when_a_rule_was_rejected():
     class Gap(Fake):
-        def ask(self, system, prompt, *a):
+        def ask(self, system, prompt, *a, **k):
             if system == P.FORMALISE:
                 return {
                     "variables": [var("n"), var("b", "bool")],
@@ -289,7 +344,7 @@ def test_gap_is_not_proved_when_a_rule_was_rejected():
                         {"claim": 2, "when": "n = 100", "then": "b"},
                     ],
                 }
-            return super().ask(system, prompt, *a)
+            return super().ask(system, prompt, *a, **k)
 
     findings = Checker(Gap(verdict="gap")).run(DOCS).findings
     assert not any(f.proved for f in findings)
@@ -322,10 +377,10 @@ def test_second_translation_must_confirm_the_same_statements():
 
 def test_unjudged_suspicion_is_named_in_the_warnings():
     class NoJudge(Fake):
-        def ask(self, system, prompt, *a):
+        def ask(self, system, prompt, *a, **k):
             if system == P.JUDGE and "differ" in prompt:
                 raise LLMError("boom")
-            return super().ask(system, prompt, *a)
+            return super().ask(system, prompt, *a, **k)
 
     res = Checker(NoJudge()).run(DOCS)
     assert any("a.md:2, b.md:2" in w for w in res.warnings)
@@ -333,7 +388,7 @@ def test_unjudged_suspicion_is_named_in_the_warnings():
 
 def test_solver_gap_does_not_confirm_a_contradiction():
     class Deep(Fake):
-        def ask(self, system, prompt, *a):
+        def ask(self, system, prompt, *a, **k):
             if system == P.FORMALISE and "Passage:" in prompt:
                 return {"variables": [], "rules": []}
             if system in (P.FORMALISE, P.RETRANSLATE):
@@ -344,7 +399,7 @@ def test_solver_gap_does_not_confirm_a_contradiction():
                         {"claim": 2, "when": "n > 5", "then": "not b"},
                     ],
                 }
-            return super().ask(system, prompt, *a)
+            return super().ask(system, prompt, *a, **k)
 
     assert Checker(Deep(verdict="gap"), "deep").run(DOCS).findings[0].proved
     (f,) = Checker(Deep(), "deep").run(DOCS).findings

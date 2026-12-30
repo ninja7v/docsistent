@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 
 from . import prompts as P
-from .document import Chunk, Doc, chunk, locate
+from .document import Chunk, Doc, chunk, locate, nearest
 from .links import BrokenLink, check_links
 from .llm import LLMError, Unavailable
 from .logic import Conflict, Rule, RuleError, Theory, Var
@@ -98,9 +98,11 @@ class Checker:
         max_batches: int = 10,
         log=lambda msg: None,
         batch_chars: int | None = None,
+        readers: tuple[str | None, ...] = (None,),
     ):
         self.llm, self.mode, self.passes, self.workers = llm, mode, passes, workers
         self.max_batches, self.log, self.batch_chars = max_batches, log, batch_chars or READ_CHARS
+        self.readers = readers  # models; None is the one that does everything else
 
     def _map(self, fn, items, what: str, result: Result, required: bool = True, failed: list | None = None) -> list:
         """Run fn over items in parallel. A failed item is reported, never silently dropped.
@@ -322,24 +324,31 @@ class Checker:
     def read(self, docs: list[Doc], res: Result) -> list[Finding]:
         def show(part):
             return "\n\n".join(
-                f'<document name="{c.doc.name}">\n{c.doc.numbered(c.start, c.end)}\n</document>' for c in part
+                f'<document name="{c.doc.name}">\n{c.doc.compact(c.start, c.end)}\n</document>' for c in part
             )
 
         batches = self.batches(docs)
         if len(batches) > 1:
             self.log(f"documents are read in {len(batches)} overlapping batches")
-        if len(batches) * self.passes > self.max_batches:
+        calls = len(batches) * self.passes * len(self.readers)
+        if calls > self.max_batches:
             raise TooLarge(
-                f"this needs {len(batches) * self.passes} large reading calls (limit {self.max_batches}). "
+                f"this needs {calls} large reading calls (limit {self.max_batches}). "
                 "Check a smaller folder, or raise --max-batches and accept the cost"
             )
         # Later passes see the documents in another order, which shifts what gets noticed.
-        jobs = [(n, b[n % len(b) :] + b[: n % len(b)]) for n in range(self.passes) for b in batches]
+        jobs = [
+            (n, b[n % len(b) :] + b[: n % len(b)], model)
+            for n in range(self.passes)
+            for b in batches
+            for model in self.readers
+        ]
 
         def one(job):
-            n, batch = job
+            n, batch, model = job
+            more = {"model": model} if model else {}
             text = show(batch) + (f"\n\nThis is review pass {n + 1}." if n else "")
-            return self.llm.ask(P.READ, text, P.READ_SCHEMA, "medium", "read")["findings"]
+            return self.llm.ask(P.READ, text, P.READ_SCHEMA, "medium", "read", **more)["findings"]
 
         out = []
         for items in self._map(one, jobs, "reading", res):
@@ -353,12 +362,23 @@ class Checker:
         """Only text that is really in the document may be shown as a quote."""
         doc = self.by_name.get(e["document"])
         at = doc and locate(doc, e["quote"], e["line"])
+        if not at and (other := self._elsewhere(e)) and (there := locate(other, e["quote"], e["line"])):
+            doc, at = other, there
         if at:
             return Evidence(doc.name, *at, e["quote"])
         res.stats["inexact_quotes"] = res.stats.get("inexact_quotes", 0) + 1
-        if doc and 1 <= e["line"] <= len(doc.lines) and doc.lines[e["line"] - 1].strip():
-            return Evidence(doc.name, e["line"], e["line"], doc.lines[e["line"] - 1].strip())
+        if doc and 1 <= e["line"] <= len(doc.lines):
+            line = nearest(doc, e["quote"], e["line"]) or e["line"]  # the judge also sees the lines around it
+            if doc.lines[line - 1].strip():
+                return Evidence(doc.name, line, line, doc.lines[line - 1].strip())
         return None
+
+    def _elsewhere(self, e: dict) -> Doc | None:
+        """The document that a quote really comes from: models mix up folders, and files with similar names."""
+        wanted = [(d, d.plain(e["quote"])) for d in self.by_name.values()]
+        found = [d for d, want in wanted if len(want) >= 12 and want in d.plain_text]  # shorter could be anywhere
+        same = [d for d in found if d.name.rsplit("/", 1)[-1] == e["document"].rsplit("/", 1)[-1]]
+        return same[0] if len(same) == 1 else found[0] if len(found) == 1 else None
 
     # --- proving ---------------------------------------------------------
 
@@ -455,7 +475,9 @@ class Checker:
 
 
 def chars(c: Chunk) -> int:
-    return sum(len(x) + 1 for x in c.doc.lines[c.start - 1 : c.end])
+    """The size, in characters of English: other scripts need two or three times as many tokens."""
+    lines = c.doc.lines[c.start - 1 : c.end]
+    return sum(len(x) + 1 + (0 if x.isascii() else round(1.5 * sum(y > "\u024f" for y in x))) for x in lines)
 
 
 def _batches(items: list, limit: int, size=lambda x: 1) -> list[list]:

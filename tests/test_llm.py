@@ -123,6 +123,7 @@ def claude(monkeypatch):
     def install(answer):
         def run(cmd, **k):
             seen.append((cmd, k["input"]))
+            assert k["env"]["DISABLE_PROMPT_CACHING"] == "1"  # stored prompts cost double
             return subprocess.CompletedProcess(
                 cmd, 0, answer if isinstance(answer, str) else json.dumps(answer), "oops"
             )

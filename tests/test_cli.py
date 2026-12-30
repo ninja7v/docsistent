@@ -20,10 +20,10 @@ def test_exit_codes(run):
 
 def test_incomplete_run_is_not_a_pass(run):
     class HalfJudge(Fake):
-        def ask(self, system, prompt, *a):
+        def ask(self, system, prompt, *a, **k):
             if system == P.JUDGE and "made up" in prompt:
                 raise LLMError("boom")
-            return super().ask(system, prompt, *a)
+            return super().ask(system, prompt, *a, **k)
 
     code, out = run(HalfJudge(verdict="fine"))
     assert code == 2 and "incomplete" in out

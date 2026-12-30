@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import re
 import urllib.parse
 from dataclasses import dataclass, field
@@ -11,6 +12,8 @@ from textwrap import shorten
 
 from .formats import Format, markup_of
 from .safe import join
+
+NUMBER_EVERY = 10  # lines with text
 
 
 @dataclass
@@ -75,6 +78,17 @@ class Doc:
         start = max(1, start)
         return "\n".join(f"{n}| {self.lines[n - 1]}" for n in range(start, end + 1))
 
+    def compact(self, start: int, end: int) -> str:
+        """For long texts, where a number on every line would be a tenth of the cost."""
+        out, count = [], 0
+        for n in range(start, end + 1):
+            line = squeeze(self.lines[n - 1])
+            if line and count % NUMBER_EVERY == 0:
+                line = f"{n}| {line}"
+            count += bool(line)
+            out.append(line)
+        return re.sub(r"\n{3,}", "\n\n", "\n".join(out))
+
     def heading_path(self, line: int) -> list[str]:
         """Headings enclosing a 1-based line, outermost first."""
         path: list[tuple[int, str]] = []
@@ -112,6 +126,15 @@ def chunk(doc: Doc, max_chars: int = 9000) -> list[Chunk]:
     return [c for c in chunks if any(x.strip() for x in doc.lines[c.start - 1 : c.end])]
 
 
+def squeeze(line: str) -> str:
+    """Without the characters that only draw: wide gaps, dot leaders and rulers. The indentation stays."""
+    line = line.rstrip()
+    body = line.lstrip()
+    body = re.sub(r"(?: ?\. ?){4,}", " ... ", body)
+    body = re.sub(r"([-=_.*#~+])\1{3,}", r"\1\1\1", body)
+    return line[: len(line) - len(line.lstrip())] + re.sub(r"\s{2,}", " ", body).rstrip()
+
+
 def _normalise(text: str) -> str:
     for a, b in (
         ("\u2019", "'"),
@@ -124,7 +147,22 @@ def _normalise(text: str) -> str:
         ("\u00ad", ""),  # a place where a word may be divided
     ):
         text = text.replace(a, b)
-    return re.sub(r"\s+", " ", text).strip().lower()
+    return re.sub(r"\s+", " ", squeeze(text)).strip().lower()
+
+
+def nearest(doc: Doc, quote: str, hint: int) -> int | None:
+    """The line around `hint` that a misquoted text most likely means. None if nothing there resembles it."""
+    want = doc.plain(quote)
+    best, score = None, 0.6
+    for n in range(max(1, hint - NUMBER_EVERY * 2), min(len(doc.lines), hint + NUMBER_EVERY * 2) + 1):
+        line = doc.plain(doc.lines[n - 1])
+        if line and want:
+            match = difflib.SequenceMatcher(None, want, line, autojunk=False)
+            # A quote is often a small part of a long line, so count how much of the quote is there.
+            same = sum(b.size for b in match.get_matching_blocks() if b.size > 3) / len(want)
+            if same > score:
+                best, score = n, same
+    return best
 
 
 def locate(doc: Doc, quote: str, hint: int = 1) -> tuple[int, int] | None:

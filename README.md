@@ -121,7 +121,8 @@ Other file types are refused.
 | `--passes 3` | Reads several times in different orders. Finds a little more. |
 | `--mode deep` | Also translates every claim and lets the solver search. Slow and costly, little extra. |
 | `--fail-on gap` | Least serious verdict that makes the exit code 1: `contradiction` (default), `gap` (includes broken links; default with `--mode links`), `ambiguous`, `never`. |
-| `--batch-chars N` | Characters read at once, 600,000 by default. Lower it for models with a small context. |
+| `--batch-chars N` | Characters read at once, 600,000 by default. The newest models of most providers get more, 1.5 for every token they accept: about 1,500,000 for a limit of 1 million tokens. This does not apply to coding agents other than Claude Code. Raise it if your model can read more, lower it if it has a small context. |
+| `--second-reader MODEL` | Another model of the same provider that also reads everything, because two models miss different things. `none` switches it off. Only the default Claude model has one by default. |
 | `--check-urls` | Also requests the web addresses that local files link to. Only the answers 404 and 410 count as broken; other failures are mentioned on the terminal. |
 | `--baseline FILE` | Hides the findings accepted in this file, see [below](#accepting-findings). |
 | `--smt-dir DIR` | Saves each solver-supported conflict as SMT-LIB, to replay in any solver. |
@@ -157,7 +158,7 @@ baseline = "docsistent-baseline.json"
 fail-on = "gap"
 ```
 
-Also possible: `batch-chars`, `check-urls`, `crawl`, `format`, `gitignore`, `max-batches`, `mode`, `model`, `passes`, `workers`.
+Also possible: `batch-chars`, `check-urls`, `crawl`, `format`, `gitignore`, `max-batches`, `mode`, `model`, `passes`, `second-reader`, `workers`.
 `backend`, `base-url`, `output` and `smt-dir` are refused, so that a repository you downloaded cannot choose who receives your documents or which files are written.
 
 ### In GitHub Actions
@@ -256,7 +257,7 @@ docsistent docs/ --backend deepseek --model deepseek-v4-pro   # with DEEPSEEK_AP
 
 Good to know:
 
-- **Accuracy has been measured with one model so far**, Claude Opus 5.6.
+- **Accuracy has only been measured with Claude so far.**
   How well the others find problems is not known yet.
   Run the [benchmark](#how-well-it-works) with yours before you rely on it; results are welcome as an [issue](https://github.com/ninja7v/docsistent/issues).
 - Run the tool only in folders you trust as much as their documents: a repository can bring its own `pyproject.toml` options, baseline and `.docsistent/cache`, and so hide findings.
@@ -286,8 +287,10 @@ Good to know:
 1. **Load.**
    Every format is turned into numbered lines, and links between local files are checked.
 2. **Read.**
+   Wide gaps, dot leaders and rulers are shortened to save tokens.
    The model reads the documents together, large sets in batches, and lists suspected conflicts with quotes.
-   A quote that is not in the document is replaced by the real line, or the suspicion is dropped.
+   With Claude, a second model does the same, because each of them misses different things.
+   A quote that is not in the document is looked up in the others, then replaced by the real line, or the suspicion is dropped.
 3. **Merge.**
    Suspicions about the same places are joined.
 4. **Judge.**
@@ -301,8 +304,8 @@ Good to know:
    The model points out findings that describe the same mistake, and only one of them is kept.
    The rest are sorted by verdict and severity.
 
-Sets over 600,000 characters are read in overlapping batches so that every pair of passages is still seen together.
-Cost grows with the square of the size beyond that, so a run that needs more than 10 such batches is refused unless you raise `--max-batches`.
+Sets over the size of `--batch-chars` are read in overlapping batches so that every pair of passages is still seen together.
+Cost grows with the square of the size beyond that, so a run that needs more than 10 large calls, counting both readers, is refused unless you raise `--max-batches`.
 
 <details>
 <summary><b>Why not Lean, or a solver alone?</b></summary>
@@ -317,7 +320,7 @@ So reading finds, and the solver confirms.
 ## How well it works
 
 `bench/bench.py` plants errors and decoys (statements that only look contradictory) in real documentation.
-These results are for Claude Opus 5.6, the only model measured so far.
+These are full checks with Claude Opus 5.6, **made before a second model read along**; they have not been repeated since.
 
 | Set | Size | Planted errors found | Confirmed by solver | False alarms on decoys | Time, list price |
 |---|---|---|---|---|---|
@@ -326,6 +329,22 @@ These results are for Claude Opus 5.6, the only model measured so far.
 | Redis inside Celery and redis.conf | 644k chars | 9, then 10 of 10 | 7, then 8 | 0 of 5 | 144 s, $6.33 |
 
 Read these numbers with care: one or two runs each, a small set, and errors written by the author of the tool.
+
+The reading step alone was measured again with today's version.
+Judging and proving come on top of these prices.
+
+| Set | Reader | Errors suspected | Time, list price |
+|---|---|---|---|
+| huge: all of the above and more pages, 1.0M chars, 34 errors | Opus 5.6 | 34 | not recorded |
+| | Sonnet 5.6 | 34 | 219 s, $1.07 |
+| Four PDF manuals, 975k chars, 25 known mistakes | Opus 5.6 | 17, then 16 | 113 s, $1.62 |
+| | Sonnet 5.6 | 19, then 20 | 123 s, $0.88 |
+| | **both, the default** | 22, then 22 | $2.50 |
+| | Sonnet 5.6, `--batch-chars 600000` | 21 | 92 s, $2.63 |
+
+The mistakes in the manuals were not planted, so nobody knows how many there are.
+The 25 are those that any run has found so far: 21 by an earlier full check with Opus in smaller batches, and 4 that turned up while measuring these readers.
+Compare the rows with each other, and do not take 22 of 25 for a share of all mistakes.
 
 <details>
 <summary><b>More about these numbers</b></summary>
@@ -375,7 +394,7 @@ It also found mistakes in the original texts, for example:
   Headings are checked only in Markdown, and Sphinx `:ref:` labels and `toctree` entries not at all.
   In LaTeX, references without a label are found if the main file is checked too, but not citations.
   Links to routes without a file extension are skipped, and so are web addresses unless you add `--check-urls`.
-- The cost shown by `--dry-run` is a line drawn through the three benchmark runs above, for the default Claude model.
+- The cost shown by `--dry-run` is a rough line based on a few runs, for the default Claude models.
 - In a folder, links to files outside that folder are not followed; they are listed as warnings.
 
 </details>
@@ -388,7 +407,7 @@ uv run pytest                                  # offline, no AI calls
 uv run ruff format                             # format the code
 uv run ruff check --fix                        # find mistakes, fix the simple ones
 sh bench/fetch.sh                              # download the benchmark documents
-uv run python bench/bench.py redis             # or httpx, big; see the table for the cost, add --backend for another model
+uv run python bench/bench.py redis             # or httpx, big, huge; see the table for the cost, add --backend for another model
 ```
 
 CI always runs `ruff format --check`, `ruff check` and the tests about the README.

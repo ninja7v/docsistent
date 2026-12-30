@@ -1,6 +1,6 @@
 """Plant known errors and decoys in real docs, run docsistent, and score it.
 
-usage: python bench/bench.py httpx|redis|big [docsistent options]
+usage: python bench/bench.py httpx|redis|big|huge [docsistent options]
 """
 
 import json
@@ -254,8 +254,143 @@ SETS = {
 SETS["big"] = [(pid, f"redis/{file}", after, sentence) for pid, file, after, sentence in SETS["redis"]]
 
 
+# About a million characters with everything above and harder errors: reworded, computed, or spread over three pages.
+SETS["huge"] = [
+    (f"{pid}-{name}" if pid[0] != "D" else f"D-{name}{pid[1:]}", f"{name}/{file}", after, sentence)
+    for name in ("httpx", "redis")
+    for pid, file, after, sentence in SETS[name]
+] + [
+    (
+        "prefetch",
+        "more/application.rst",
+        "Laziness",
+        "Out of the box, each pool process reserves eight messages from the broker ahead of time.",
+    ),
+    (
+        "beat",
+        "more/periodic-tasks.rst",
+        "Starting the Scheduler",
+        "Unless configured otherwise, the default scheduler never sleeps for more than a minute between two checks of the schedule.",
+    ),
+    (
+        "slots",
+        "more/redis-admin.md",
+        "### Replication",
+        "In a Redis Cluster of three masters without replicas, each master serves 4096 hash slots.",
+    ),
+    (
+        "bus",
+        "more/redis-admin.md",
+        "## Running Redis on EC2",
+        "For Redis Cluster, open the data port and the port 1000 above it, unless you set `cluster-port`.",
+    ),
+    (
+        "pool",
+        "more/security.rst",
+        "Broker",
+        "With default settings, the connection pool of an application opens up to 25 connections to the broker.",
+    ),
+    (
+        "expiry",
+        "more/canvas.rst",
+        "Group Results",
+        "Unless you change the settings, a stored result can still be read 36 hours after the task has finished.",
+    ),
+    (
+        "signal",
+        "more/daemonizing.rst",
+        "Troubleshooting",
+        "Sending the :sig:`QUIT` signal to a worker lets the tasks that are running finish before it stops.",
+    ),
+    (
+        "delay",
+        "more/monitoring.rst",
+        "task-retried",
+        "With the default retry delay, the task runs again one minute after this event.",
+    ),
+    ("port", "more/security.rst", "Intrusion Detection", "Flower listens on port 5556 unless you choose another."),
+    (
+        "offline",
+        "more/signals.rst",
+        "``heartbeat_sent``",
+        "A worker is considered offline as soon as 30 seconds have passed since its last heartbeat.",
+    ),
+    (
+        "computed",
+        "celery/optimizing.rst",
+        "Introduction",
+        "With the default retry settings, a task that calls ``retry()`` on every failure is given up within five minutes.",
+    ),
+    (
+        "order",
+        "more/signals.rst",
+        "``worker_init``",
+        "This signal is always sent after the execution pool has started.",
+    ),
+    (
+        "order",
+        "more/extending.rst",
+        "Blueprints",
+        "The execution pool always starts after the first connection to the broker is open.",
+    ),
+    (
+        "order",
+        "more/debugging.rst",
+        "Basics",
+        "The first connection to the broker is only opened once the ``worker_init`` signal has been sent.",
+    ),
+    (
+        "split",
+        "more/testing.rst",
+        "Tasks and unit tests",
+        "Test suites with fewer than 100 tasks share one worker. Test suites with more than 100 tasks start several.",
+    ),
+    (
+        "chord",
+        "celery/optimizing.rst",
+        "Ensuring Operations",
+        "To save memory, the header tasks of a chord can ignore their results.",
+    ),
+    (
+        "lost",
+        "more/redis-config.md",
+        "development purposes.",
+        "A write that Redis Cluster has acknowledged is never lost, even without `WAIT`.",
+    ),
+    ("D-pool", "more/testing.rst", "pytest", "Before Celery 2.5, the broker connection pool was disabled by default."),
+    (
+        "D-flower",
+        "more/monitoring.rst",
+        "Prometheus",
+        "On our own staging server, Flower runs on port 8080.",
+    ),
+    (
+        "D-beat",
+        "more/extending.rst",
+        "Installing Bootsteps",
+        "The database scheduler of ``django-celery-beat`` looks at its schedule every 5 seconds.",
+    ),
+    (
+        "D-size",
+        "more/redis-debugging.md",
+        "## What is GDB?",
+        "Core files of up to 2 GB can be sent by mail. Core files of more than 2 GB have to be uploaded.",
+    ),
+    (
+        "D-multiplier",
+        "more/canvas.rst",
+        "Chunks",
+        "For chunks that run for hours, we suggest setting :setting:`worker_prefetch_multiplier` to 1.",
+    ),
+]
+
+
 def copy(name: str, dst: Path) -> None:
     real = HERE / "real"
+    if name == "huge":
+        for part in ("httpx", "redis", "celery", "more"):
+            shutil.copytree(real / part, dst / part)
+        return
     if name == "big":
         shutil.copytree(real / "celery", dst / "celery")
         shutil.copytree(real / "redis", dst / "redis", ignore=shutil.ignore_patterns("redis.conf.txt"))
@@ -279,7 +414,10 @@ def plant(name: str) -> tuple[Path, dict]:
         else:
             m = re.search(rf"^{re.escape(after)}.*$", s, re.M)
             assert m, (pid, file, after)
-            s, mark = f"{s[: m.end()]}\n\n{sentence}\n{s[m.end() :]}", sentence
+            end = m.end()
+            if underline := re.match(r"\n([-=~^])\1{2,} *$", s[end:], re.M):  # of a reStructuredText heading
+                end += underline.end()
+            s, mark = f"{s[:end]}\n\n{sentence}\n{s[end:]}", sentence
         p.write_text(s, encoding="utf-8")
         texts.append((pid, file, mark))
     spots = {}

@@ -11,6 +11,7 @@ import docsistent.cli as cli
 from docsistent import prompts as P
 from docsistent.baseline import Baseline
 from docsistent.document import Doc
+from docsistent.llm import DEFAULT_MODEL, SECOND_READER, reading_size
 from docsistent.load import LoadError, _excluded, load
 from docsistent.pipeline import Evidence, Finding, Result
 
@@ -174,12 +175,72 @@ def test_baseline_keeps_entries_of_documents_that_were_not_checked():
 def test_dry_run_calls_nothing_and_writes_nothing(run, tmp_path, monkeypatch):
     llm = Fake()
     code, out = run(llm, "--dry-run", "-o", "new/r.md", "--baseline", "n.json", "--update-baseline", "--smt-dir", "smt")
-    assert code == 0 and "a.md" in out and "1 large call," in out and "$0.80" in out and not llm.seen
+    assert code == 0 and "a.md" in out and "2 large calls," in out and "$1.00" in out and not llm.seen
     assert sorted(x.name for x in tmp_path.iterdir()) == ["docs"]
     out = run(llm, "--dry-run", "--backend", "codex")[1]
     assert "$" not in out
     (tmp_path / "docs" / "c.md").write_text("word word\n" * 3000, encoding="utf-8")
     assert "refused" in run(llm, "--dry-run", "--batch-chars", "2000")[1]
+
+
+def test_who_reads(run):
+    def readers(*args):
+        llm = Fake()
+        run(llm, *args)
+        return sorted(str(m) for s, m in zip(llm.seen, llm.models, strict=True) if s == P.READ)
+
+    assert readers() == ["None", SECOND_READER]
+    assert readers("--second-reader", "none") == ["None"]
+    assert readers("--second-reader", DEFAULT_MODEL) == ["None"]  # the same model again
+    assert readers("--model", "m") == ["None"]
+    assert readers("--backend", "codex") == ["None"]
+    assert readers("--backend", "codex", "--second-reader", "x") == ["None", "x"]
+
+
+def test_second_reader_cannot_be_an_option_or_a_command(run, tmp_path):
+    for bad in ("--add-dir=/", "-x", "a & calc", 'a"b', "%PATH%"):
+        llm = Fake()
+        assert run(llm, f"--second-reader={bad}")[0] == 2 and not llm.seen, bad
+    (tmp_path / "pyproject.toml").write_text('[tool.docsistent]\nsecond-reader = "--x"', encoding="utf-8")
+    llm = Fake()
+    assert run(llm)[0] == 2 and not llm.seen
+
+
+def test_no_claude_price_for_others(run):
+    assert "$" not in run(Fake(), "--dry-run", "--backend", "codex", "--second-reader", SECOND_READER)[1]
+
+
+def test_long_reading_needs_a_model_that_can(run, tmp_path):
+    (tmp_path / "docs" / "c.md").write_text("word word\n" * 80_000, encoding="utf-8")
+
+    def calls(*args):
+        return int(run(Fake(), "--dry-run", *args)[1].split("Reading: ")[1].split()[0])
+
+    assert calls() == 2 and calls("--model", SECOND_READER) == 1
+    assert calls("--model", "m") > 1 and calls("--backend", "codex", "--model", SECOND_READER) > 1
+
+
+def test_reading_size_follows_the_model():
+    assert reading_size("auto", None) == reading_size("cli", SECOND_READER) == 1_500_000
+    assert reading_size("qwen", "qwen4-max") == 1_475_424  # 983,616 tokens, not the 1,000,000 of the whole context
+    assert reading_size("xai", "grok-4.7") == 750_000
+    assert reading_size("minimax", "MiniMax-M4") == 1_500_000
+    assert reading_size("openrouter", "moonshotai/kimi-k3.1-pro:free") == 1_572_864
+    assert reading_size("openrouter", "anthropic/claude-opus-5.6") == 1_500_000
+    assert reading_size("kimi", "kimi-k3") is None  # not the newest
+    assert reading_size("ollama", "qwen4-max") is None  # the server decides
+    assert reading_size("codex", "gpt-6.3-astra") is None  # the agent decides
+
+
+def test_the_smaller_reader_sets_the_size(run, tmp_path, monkeypatch):
+    monkeypatch.setenv("MISTRAL_API_KEY", "x")
+    (tmp_path / "docs" / "c.md").write_text("word word\n" * 80_000, encoding="utf-8")
+
+    def calls(*args):
+        out = run(Fake(), "--dry-run", "--backend", "mistral", "--model", "mistral-large-4", *args)[1]
+        return int(out.split("Reading: ")[1].split()[0])
+
+    assert calls() == 1 and calls("--second-reader", "mistral-medium-latest") > 1
 
 
 def test_options_from_pyproject(run, tmp_path):
