@@ -46,7 +46,7 @@ docsistent docs/ --dry-run      # see what a full check would read, and roughly 
 | Copilot CLI | `docsistent docs/ --backend copilot` |
 | Gemini CLI | `docsistent docs/ --backend gemini-cli` |
 | Kimi Code | `docsistent docs/ --backend kimi-code` |
-| A local model in Ollama | `docsistent docs/ --backend ollama --model qwen3:8b --batch-chars 40000` |
+| A local model in Ollama | `docsistent docs/ --backend ollama --model gemma4:e4b` |
 | An API key, or another tool | see [Choosing a model](#choosing-a-model) |
 
 The coding tools use the login you already have, so there is no key to set up.
@@ -142,7 +142,7 @@ Other file types are refused.
 | `--passes 3` | Reads several times in different orders. Finds a little more. |
 | `--mode deep` | Also translates every claim and lets the solver search. Slow and costly, little extra. |
 | `--fail-on gap` | Least serious verdict that makes the exit code 1: `contradiction` (default), `gap` (includes broken links; default with `--mode links`), `ambiguous`, `never`. |
-| `--batch-chars N` | Characters read at once, 600,000 by default. The newest models of most providers get more, 1.5 for every token they accept: about 1,500,000 for a limit of 1 million tokens. This does not apply to coding agents other than Claude Code. Raise it if your model can read more, lower it if it has a small context. |
+| `--batch-chars N` | Characters read at once, 600,000 by default. The newest models of most providers get more, 1.5 for every token they accept: about 1,500,000 for a limit of 1 million tokens. This does not apply to coding agents other than Claude Code. Ollama gets 40,000, which an ordinary computer can manage. Raise it if your model can read more, lower it if it has a small context. |
 | `--compare related` | How [large sets](#checking-many-documents-together) are compared: `all`, `related` or `auto` (default), which takes the one that sends less text. |
 | `--second-reader MODEL` | Another model of the same provider that also reads everything, because two models miss different things. `none` switches it off. Only the default Claude model has one by default. |
 | `--check-urls` | Also requests the web addresses that local files link to. Only the answers 404 and 410 count as broken; other failures are mentioned on the terminal. |
@@ -299,7 +299,12 @@ Good to know:
 - OpenClaw answers one question at a time, so a check takes longer.
   It accepts 1 MiB at once; lower `--batch-chars` for documents in scripts such as Chinese or Cyrillic.
 - Hermes Agent leaves a background process running after the check.
-- Local models often cut long texts without saying so.
+- With Ollama, docsistent asks for as much context as each text needs, whatever your Ollama settings say.
+  More context takes more memory; lower `--batch-chars` if the model does not load.
+- Very small local models miss most mistakes, so an empty report from them means little.
+  On a PC with a 4 GB graphics card and 16 GB of memory, Gemma 4 E2B found 1 of the 9 errors in the httpx [benchmark](#how-well-it-works) in 14 minutes.
+  Gemma 4 E4B did better on three short pages, but was slower, and the benchmark had to be stopped because memory ran low.
+- Other local servers may cut long texts without saying so.
   Docsistent stops when the server reports far fewer tokens than were sent, but cannot notice a small cut.
 
 </details>

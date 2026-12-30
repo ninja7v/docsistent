@@ -101,7 +101,7 @@ def parser() -> argparse.ArgumentParser:
         "--batch-chars",
         type=int,
         metavar="N",
-        help=f"characters read at once (default {READ_CHARS}, or more for models known to manage it); "
+        help=f"characters read at once (default {READ_CHARS}, more for models known to manage it, less for Ollama); "
         "lower it for models with a small context",
     )
     p.add_argument(

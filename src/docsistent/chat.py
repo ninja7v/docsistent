@@ -15,6 +15,7 @@ from .safe import open_without_redirects
 
 WAIT = 5  # seconds before the first new attempt when a server is busy
 TIMEOUT = 1800
+ANSWER_TOKENS = 8192  # room for thinking and the answer in a local model
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,8 @@ def check(name: str, model: str | None, base_url: str | None) -> None:
 
 def call(name: str, base_url: str | None, model: str, system: str, prompt: str, schema: dict) -> tuple[str, dict]:
     """The answer text and the token usage."""
+    if name == "ollama":
+        return _ollama(base_url, model, system, prompt, schema)
     p = PROVIDERS[name]
     fmt = {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": schema}}
     body = {
@@ -91,6 +94,31 @@ def call(name: str, base_url: str | None, model: str, system: str, prompt: str, 
             "Lower --batch-chars or give the model a larger context"
         )
     return text, usage
+
+
+def _ollama(base_url: str | None, model: str, system: str, prompt: str, schema: dict) -> tuple[str, dict]:
+    """Ollama's own format: its OpenAI format has no context size, and the usual one is only 4096 on small cards."""
+    room = ANSWER_TOKENS
+    while room < (len(system) + len(prompt)) / 2 + ANSWER_TOKENS:  # in few steps: a new size loads the model again
+        room *= 2
+    body = {
+        "model": model,
+        "stream": False,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+        "format": schema,
+        "truncate": False,  # an error is better than text that is left out without a word
+        "options": {"num_ctx": room},
+    }
+    url = (base_url or PROVIDERS["ollama"].url).rstrip("/").removesuffix("/v1") + "/api/chat"
+    headers = {"Content-Type": "application/json", "User-Agent": "docsistent"}
+    data = _post("ollama", urllib.request.Request(url, json.dumps(body).encode(), headers))
+    try:
+        text, stop = data["message"].get("content") or "", data.get("done_reason")
+    except (KeyError, TypeError, AttributeError) as e:
+        raise LLMError(f"ollama sent an unexpected answer: {str(data)[:300]}") from e
+    if stop not in ("stop", None):
+        raise LLMError(f"ollama gave no usable answer (finish reason: {stop})")
+    return text, {"prompt_tokens": data.get("prompt_eval_count"), "completion_tokens": data.get("eval_count")}
 
 
 def _post(name: str, req: urllib.request.Request) -> dict:

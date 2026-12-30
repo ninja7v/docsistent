@@ -75,19 +75,22 @@ INPUT_TOKENS = {
     "glm-5.3-flash": 1_000_000,
     "glm-5.3-flashx": 1_000_000,
 }
+OLLAMA_CHARS = 40_000  # what a small model can read on an ordinary computer
 CHARS_PER_TOKEN = 1.5  # English has 2.5 to 4, but tables and code have fewer, and the answer needs room too
 AT = "\uff20"  # a wide @, which models read as @ and programs do not
 BACKENDS = ("auto", "api", "cli", *agents.AGENTS, *chat.PROVIDERS)
 
 
 def reading_size(backend: str, model: str | None) -> int | None:
-    """How many characters the model can read at once, if it is known to manage more than usual.
+    """How many characters the model can read at once, if that is not the usual number.
 
     Coding agents and local servers set limits of their own, whatever the model can do.
     """
     if backend in ("auto", "api", "cli"):
         model = model or DEFAULT_MODEL
-    elif backend in agents.AGENTS or backend in ("ollama", "openai-compatible"):
+    elif backend == "ollama":
+        return OLLAMA_CHARS
+    elif backend in agents.AGENTS or backend == "openai-compatible":
         return None
     # OpenRouter writes vendor/model:variant, with a dot where Anthropic has a dash.
     name = (model or "").rsplit("/", 1)[-1].split(":")[0].lower().replace(".", "-")

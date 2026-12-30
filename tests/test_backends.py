@@ -342,6 +342,23 @@ def test_cut_answers_and_cut_prompts_are_refused(server):
         llm.ask("s", "word " * 40_000, SCHEMA)
 
 
+def test_ollama_gets_enough_room_for_the_text(server):
+    done = {"message": {"content": TEXT, "thinking": "hm"}, "done_reason": "stop"}
+    server["replies"] = [(200, done | {"prompt_eval_count": 20, "eval_count": 7})]
+    llm = LLM("ollama", "m", None, server["url"])
+    assert llm.ask("s", "p", SCHEMA) == GOOD and llm.tokens == [20, 7]
+    llm.ask("s", "word " * 8000, SCHEMA)
+    (path, _, small), (_, _, large) = server["requests"]
+    assert path == "/api/chat" and small["format"] == SCHEMA and small["truncate"] is False
+    assert small["options"]["num_ctx"] == 16_384 and large["options"]["num_ctx"] == 32_768
+    server["replies"] = [(200, done | {"done_reason": "length"})]
+    with pytest.raises(LLMError, match="length"):
+        llm.ask("s", "other", SCHEMA)
+    server["replies"] = [(200, {"message": None})]
+    with pytest.raises(LLMError, match="unexpected"):
+        llm.ask("s", "another", SCHEMA)
+
+
 def test_chat_setup_errors(monkeypatch):
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     with pytest.raises(LLMError, match="DEEPSEEK_API_KEY"):
