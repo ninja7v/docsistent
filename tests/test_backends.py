@@ -353,6 +353,16 @@ def test_chat_setup_errors(monkeypatch):
         LLM("openai-compatible", "m")
     with pytest.raises(LLMError, match="--base-url"):
         LLM("codex", "m", None, "http://x")
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "x")
+    with pytest.raises(LLMError, match="YOUR_WORKSPACE_ID"):
+        LLM("qwen", "qwen4-max")
+    assert LLM("qwen", "qwen4-max", None, "https://w.example.com/v1")
+
+
+def test_providers_are_reached_safely():
+    for name, p in chat.PROVIDERS.items():
+        assert not p.url or p.url.startswith("https://") or name == "ollama"
+        assert p.key or not p.needs_key
 
 
 # --- choice --------------------------------------------------------------

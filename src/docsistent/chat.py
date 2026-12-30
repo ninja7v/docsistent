@@ -23,12 +23,25 @@ class Provider:
     key: str = ""  # environment variable with the API key
     enforces_schema: bool = True
     needs_key: bool = True
+    example: str = "http://localhost:8000/v1"  # shown when an address is needed
 
 
 PROVIDERS = {
     "openai": Provider("https://api.openai.com/v1", "OPENAI_API_KEY"),
     "deepseek": Provider("https://api.deepseek.com", "DEEPSEEK_API_KEY", enforces_schema=False),
     "gemini": Provider("https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY"),
+    "kimi": Provider("https://api.moonshot.ai/v1", "MOONSHOT_API_KEY", enforces_schema=False),
+    "meta": Provider("https://api.meta.ai/v1", "MODEL_API_KEY"),
+    "minimax": Provider("https://api.minimax.io/v1", "MINIMAX_API_KEY", enforces_schema=False),
+    # Every customer has an address of their own, which also depends on the region.
+    "qwen": Provider(
+        "",
+        "DASHSCOPE_API_KEY",
+        example="https://YOUR_WORKSPACE_ID.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+    ),
+    "stepfun": Provider("https://api.stepfun.ai/v1", "STEPFUN_API_KEY"),
+    "xiaomi": Provider("https://api.xiaomimimo.com/v1", "MIMO_API_KEY", enforces_schema=False),
+    "zai": Provider("https://api.z.ai/api/paas/v4", "ZAI_API_KEY", enforces_schema=False),
     "xai": Provider("https://api.x.ai/v1", "XAI_API_KEY"),
     "mistral": Provider("https://api.mistral.ai/v1", "MISTRAL_API_KEY"),
     "openrouter": Provider("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
@@ -40,7 +53,7 @@ PROVIDERS = {
 def check(name: str, model: str | None, base_url: str | None) -> None:
     p = PROVIDERS[name]
     if not (base_url or p.url):
-        raise LLMError(f"--backend {name} needs --base-url, for example http://localhost:8000/v1")
+        raise LLMError(f"--backend {name} needs --base-url, for example {p.example}")
     if p.needs_key and not os.environ.get(p.key):
         raise LLMError(f"--backend {name} needs the environment variable {p.key}")
     if not model:

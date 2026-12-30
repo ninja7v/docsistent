@@ -231,10 +231,17 @@ Without the option (`auto`), docsistent uses Claude and never picks another prov
 | `api` | Claude API | `ANTHROPIC_API_KEY` and `uv tool install "docsistent[api]"` |
 | `deepseek` | DeepSeek API | `DEEPSEEK_API_KEY` and `--model` |
 | `gemini` | Gemini API | `GEMINI_API_KEY` and `--model` |
+| `kimi` | Kimi API (Moonshot AI) | `MOONSHOT_API_KEY` and `--model` |
+| `meta` | Meta Model API | `MODEL_API_KEY` and `--model` |
+| `minimax` | MiniMax API | `MINIMAX_API_KEY` and `--model` |
 | `mistral` | Mistral API | `MISTRAL_API_KEY` and `--model` |
 | `openai` | OpenAI API | `OPENAI_API_KEY` and `--model` |
 | `openrouter` | OpenRouter | `OPENROUTER_API_KEY` and `--model` |
+| `qwen` | Qwen on Alibaba Cloud Model Studio | `DASHSCOPE_API_KEY`, `--model`, and `--base-url` with the address of your workspace |
+| `stepfun` | StepFun API | `STEPFUN_API_KEY` and `--model` |
 | `xai` | xAI API | `XAI_API_KEY` and `--model` |
+| `xiaomi` | Xiaomi MiMo API | `MIMO_API_KEY` and `--model` |
+| `zai` | Z.ai API (GLM) | `ZAI_API_KEY` and `--model` |
 
 **Your own server**, local or not:
 
