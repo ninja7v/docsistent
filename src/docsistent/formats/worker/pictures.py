@@ -380,6 +380,12 @@ def crops(body: bytes) -> dict[str, list]:
     return out
 
 
+def unclear(part: int, lines: int, where: str) -> dict:
+    many = lines > 1
+    why = f"it is not clear what {'they connect' if many else 'it connects'}"
+    return found(part, f"{lines} line{'s' * many} {where}", b"", why_not=why)
+
+
 def word(document, shown: dict[str, list], drawn=()) -> list[dict]:
     """The images and diagrams of a Word text, with the paragraphs around them. In the document, the diagrams `drawn`
     are marks with their number."""
@@ -439,9 +445,7 @@ def word(document, shown: dict[str, list], drawn=()) -> list[dict]:
         if x.statements:
             pictures.append(found(part, f"diagram {n}", b"", None, caption, around, x.alt, statements=x.statements))
         if x.unclear:
-            name = f"{x.unclear} line{'s' * (x.unclear > 1)} of diagram {n}"
-            why = "it is not clear what they connect" if x.unclear > 1 else "it is not clear what it connects"
-            pictures.append(found(part, name, b"", why_not=why))
+            pictures.append(unclear(part, x.unclear, f"of diagram {n}"))
     return pictures
 
 
@@ -452,6 +456,7 @@ R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 
 def slides(body: bytes, names: list[str]) -> list[dict]:
     """The pictures on the slides, with their position and the other texts of the slide."""
+    import slideshapes
     from archive import read
 
     out = []
@@ -495,40 +500,18 @@ def slides(body: bytes, names: list[str]) -> list[dict]:
             for i, (box, path, data, alt, visible) in enumerate(here):
                 name = path.rsplit("/", 1)[-1]
                 out.append(found(n, name, data, box, names_of.get(i, ""), around, alt, visible=visible))
-            if arrows := connections(slide):
+            try:
+                diagram = slideshapes.connected(slide)
+            except (ValueError, OverflowError):
+                why = "its places in the file cannot be read"
+                out.append(found(n, f"diagram on slide {n}", b"", why_not=why))
+                continue
+            if diagram.statements:
                 caption = "" if here or not captions else captions[0][1]
-                out.append(found(n, f"diagram on slide {n}", b"", None, caption, statements=arrows))
+                out.append(found(n, f"diagram on slide {n}", b"", None, caption, statements=diagram.statements))
+            if diagram.unclear:
+                out.append(unclear(n, diagram.unclear, f"on slide {n}"))
     return out
-
-
-def connections(slide) -> list[str]:
-    """What the lines between the shapes of a slide connect. PowerPoint stores that, so nobody has to look."""
-    names = {}
-    for shape in slide.iter(f"{P}sp"):
-        about = shape.find(f"{P}nvSpPr/{P}cNvPr")
-        said = " ".join("".join(t.text or "" for t in p.iter(f"{A}t")).strip() for p in shape.iter(f"{A}p"))
-        if about is not None and said.strip():
-            names[about.get("id")] = " ".join(said.split())
-    out = []
-    for line in slide.iter(f"{P}cxnSp"):
-        ends = [line.find(f"{P}nvCxnSpPr/{P}cNvCxnSpPr/{A}{x}") for x in ("stCxn", "endCxn")]
-        first, last = (names.get(x.get("id")) if x is not None else None for x in ends)
-        if not first or not last:
-            continue
-        out.append(sentence(line.find(f"{P}spPr/{A}ln"), first, last))
-    return list(dict.fromkeys(out))
-
-
-def sentence(line, first: str, last: str) -> str:
-    """What a line says. Its style can also give it arrowheads, so one without them here is not said to have none."""
-    tips = [line.find(f"{A}{x}") if line is not None else None for x in ("headEnd", "tailEnd")]
-    at_first, at_last = (x is not None and x.get("type", "none") != "none" for x in tips)
-    if at_first and at_last:
-        return f'An arrow in both directions connects "{first}" and "{last}".'
-    if at_first or at_last:
-        a, b = (first, last) if at_last else (last, first)
-        return f'An arrow goes from "{a}" to "{b}".'
-    return f'A line connects "{first}" and "{last}".'
 
 
 def placed(shape, wide: int, high: int) -> tuple | None:

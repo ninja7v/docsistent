@@ -312,7 +312,8 @@ def test_what_the_lines_of_a_slide_connect_is_known_without_a_model():
         )
 
     shapes = [shape(n, x) for n, x in ((2, "Web"), (3, "Orders"), (4, "Data"))]
-    (x,) = slide(*shapes, line(2, 3, '<a:tailEnd type="triangle"/>'), line(4, 3), line(2, 9))
+    x, other = slide(*shapes, line(2, 3, '<a:tailEnd type="triangle"/>'), line(4, 3), line(2, 9))
+    assert (other["name"], other["why_not"]) == ("1 line on slide 1", "it is not clear what it connects")
     assert x["statements"] == [
         'An arrow goes from "Web" to "Orders".',
         'A line connects "Data" and "Orders".',
@@ -432,12 +433,60 @@ def test_lines_that_are_not_clear_are_listed_and_not_guessed():
     )
     both = box("Data", 50, 10)
     assert said(canvas(WEB, ORDERS, both, line(20, 10, 30, 0))) == ["1 line of diagram 1"]  # where two shapes meet
-    branch = [line(0, 11, 70, 0, ""), line(60, 11, 0, 19)]  # from a line close to both, not from one of them
+    branch = [line(0, 11, 70, 0, ""), line(60, 11, 0, 19)]  # from a rule close to both, which connects nothing itself
     assert said(canvas(WEB, ORDERS, box("Data", 50, 30), *branch)) == ["2 lines of diagram 1"]
     assert said(canvas(WEB, ORDERS, line(0, 11, 70, 0))) == ["1 line of diagram 1"]  # it runs along both
     around = box("Shop", -10, -10, 90, 40)  # a background
     assert said(canvas(around, WEB, ORDERS, line(20, 5, 20, 0))) == ["1 line of diagram 1"]
     assert said(canvas(WEB, line(0, 12, 20, 0))) == []  # a rule under one text is no diagram
+
+
+BOSS = box("Boss", 40, 0)
+TEAMS = [box(x, 40 * n, 30) for n, x in enumerate(("One", "Two", "Three"))]
+
+
+def chart(tip="", *more, stem=10, stub=10, bar=(10, 80)):
+    """An organisation chart: a line down from the top, one across, and one down to each team."""
+    down = [line(10 + 40 * n, 30 - stub, 0, stub, tip) for n in range(3)]
+    return canvas(BOSS, *TEAMS, line(50, 10, 0, stem, ""), line(bar[0], 20, bar[1], 0, ""), *down, *more)
+
+
+def test_lines_that_branch():
+    plain = ['Branching lines connect "One", "Boss", "Two" and "Three", with "Boss" at the top.']
+    assert said(chart()) == plain
+    assert said(chart(stem=9, stub=9)) == plain  # drawn by hand
+    assert said(chart(TIP)) == ['Branching arrows go from "Boss" to "One", "Two" and "Three".']
+    # Several lines can also be one with bends.
+    bent = [line(20, 5, 10, 0, ""), line(30, 5, 0, 30, ""), line(30, 35, 20, 0)]
+    assert said(canvas(WEB, box("Data", 50, 30), *bent)) == ['An arrow goes from "Web" to "Data".']
+    two_ways = chart(TIP).replace(f"<a:ln>{TIP}", f'<a:ln><a:headEnd type="triangle"/>{TIP}', 1)
+    assert said(two_ways) == plain
+    # Two arrows that meet just before a shape do not connect what they come from.
+    meet = [line(20, 5, 29, 10), line(20, 15, 29, 10, turned='flipV="1"')]
+    assert said(canvas(WEB, box("Data", 0, 20), box("Orders", 50, 10), *meet)) == [
+        'An arrow goes from "Web" to "Orders".',
+        'An arrow goes from "Data" to "Orders".',
+    ]
+
+
+def test_branches_are_only_told_if_all_of_them_are_clear():
+    unclear = ["5 lines of diagram 1"]
+    assert said(chart(bar=(10, 100))) == unclear  # it goes on to nowhere
+    assert said(chart(stem=5)) == unclear  # the one at the top does not get there
+    assert said(chart("", line(30, 15, 0, 10))) == ["6 lines of diagram 1"]  # does it cross or join?
+    assert said(chart("", line(10, 25, 40, 0, ""))) == ["6 lines of diagram 1"]  # they go around something
+    bend = [line(20, 5, 29, 0, ""), line(49, 5, 0, 30)]  # 1 mm beside a box, which it may or may not lead to
+    assert said(canvas(WEB, ORDERS, box("Data", 40, 35), *bend)) == ["2 lines of diagram 1"]
+    # A frame of lines, and arrows that lead to it.
+    sides = [line(30, 0, 40, 0, ""), line(30, 40, 40, 0, ""), line(30, 0, 0, 40, ""), line(70, 0, 0, 40, "")]
+    arrows = [line(20, 5, 10, 0), line(20, 25, 10, 0)]
+    assert said(canvas(WEB, box("Data", 0, 20), *sides, *arrows)) == ["6 lines of diagram 1"]
+    # An arrow from a note to a line may only explain it.
+    note = [box("Note", 25, 30), line(35, 5, 0, 25, '<a:headEnd type="triangle"/>')]
+    assert said(canvas(WEB, ORDERS, line(20, 5, 30, 0, ""), *note)) == [
+        'A line connects "Web" and "Orders".',
+        "1 line of diagram 1",
+    ]
 
 
 def test_the_label_can_be_a_text_box_in_an_empty_shape():
@@ -465,6 +514,67 @@ def test_a_diagram_in_a_word_file_reaches_the_check(tmp_path):
     new, origin = X.placed(doc, [found])
     assert [new.lines[n - 1] for n in origin] == [f'[In the picture "diagram 1"] {WEB_TO_ORDERS[0]}']
     assert "\U0010fffd" not in new.text
+
+
+def on_slide(number, said, *where, turned=""):
+    return shape(number, said, frame("p:spPr", *where, turned) + "</p:spPr>")
+
+
+def free_line(*where, tip=TIP, ends="", tag="cxnSp", turned=""):
+    about = f'<p:nvCxnSpPr><p:cNvPr id="90" name="x"/><p:cNvCxnSpPr>{ends}</p:cNvCxnSpPr></p:nvCxnSpPr>'
+    form = '<a:prstGeom prst="straightConnector1"/>' if tag == "cxnSp" else '<a:prstGeom prst="line"/>'
+    about = about if tag == "cxnSp" else ""
+    return f"<p:{tag}>{about}{frame('p:spPr', *where, turned)}{form}<a:ln>{tip}</a:ln></p:spPr></p:{tag}>"
+
+
+def told(*shapes):
+    return [y for x in slide(*shapes) for y in x.get("statements", [x["name"]])]
+
+
+ON_SLIDE = on_slide(2, "Web", 0, 0, 20, 10), on_slide(3, "Orders", 50, 0, 20, 10)
+
+
+def test_lines_on_a_slide_that_are_not_attached():
+    assert told(*ON_SLIDE, free_line(20, 5, 30, 0)) == WEB_TO_ORDERS
+    assert told(*ON_SLIDE, free_line(20, 5, 30, 0, tag="sp")) == WEB_TO_ORDERS  # drawn as a shape
+    assert told(*ON_SLIDE, free_line(20, 5, 30, 0, ends='<a:stCxn id="2" idx="0"/>')) == WEB_TO_ORDERS  # at one end
+    more = '<a:chOff x="0" y="0"/><a:chExt cx="100" cy="100"/>'
+    moved = f"<p:grpSp>{frame('p:grpSpPr', 0, 50, 100, 100, more=more)}</p:grpSpPr>{ON_SLIDE[0]}</p:grpSp>"
+    assert told(moved, ON_SLIDE[1], free_line(20, 5, 30, 0)) == ["1 line on slide 1"]
+    split = shape(2, "Web</a:t></a:r><a:br/><a:r><a:t>shop", frame("p:spPr", 0, 0, 20, 10) + "</p:spPr>")
+    assert told(split, ON_SLIDE[1], free_line(20, 5, 30, 0)) == ['An arrow goes from "Web shop" to "Orders".']
+
+
+def test_what_is_not_clear_on_a_slide():
+    assert told(*ON_SLIDE, free_line(0, 40, 90, 0, tip="")) == []  # a rule
+    assert told(*ON_SLIDE, free_line(0, 40, 90, 0)) == ["1 line on slide 1"]
+    image = f"<p:pic>{frame('p:spPr', 50, 20, 20, 10)}</p:spPr></p:pic>"
+    assert told(*ON_SLIDE, image, free_line(20, 5, 30, 20)) == ["1 line on slide 1"]  # to an image
+    hidden = free_line(20, 5, 30, 0).replace('name="x"', 'name="x" hidden="1"')
+    assert told(*ON_SLIDE, hidden) == []
+    assert told(*ON_SLIDE, free_line(20, 5, 30, 0).replace(f'x="{20 * MM}"', 'x="?"')) == ["diagram on slide 1"]
+
+
+def test_a_very_full_slide_still_tells_what_is_attached():
+    many = [on_slide(n, "", n, 90, 1, 1) for n in range(100, 700)]
+    ends = '<a:stCxn id="2" idx="0"/><a:endCxn id="3" idx="0"/>'
+    lines = [free_line(20, 5, 30, 0, ends=ends), free_line(20, 5, 30, 0)]
+    assert told(*ON_SLIDE, *many, *lines) == [*WEB_TO_ORDERS, "1 line on slide 1"]
+
+
+def test_arrows_drawn_with_a_gap():
+    assert told(*ON_SLIDE, free_line(24, 5, 22, 0)) == WEB_TO_ORDERS
+    assert told(*ON_SLIDE, free_line(24, 5, 22, 0, tip="")) == []  # it can be anything
+    beside = on_slide(4, "Data", 50, 12, 20, 10)
+    assert told(*ON_SLIDE, beside, free_line(24, 9, 22, 1)) == ["1 line on slide 1"]  # to which of the two?
+    past = free_line(46, 40, 0, 20, turned='flipV="1"')  # it goes up beside the box, and not towards it
+    assert told(*ON_SLIDE, past) == ["1 line on slide 1"]
+    # Several from one place.
+    below = on_slide(4, "Data", 50, 20, 20, 10)
+    fan = [free_line(24, 5, 26, 1), free_line(24, 5, 26, 18)]
+    assert told(*ON_SLIDE, below, *fan) == [*WEB_TO_ORDERS, 'An arrow goes from "Web" to "Data".']
+    away = [free_line(30, 15, 20, 10), free_line(30, 5, 20, 10, turned='flipV="1"')]  # from nowhere
+    assert told(*ON_SLIDE, below, *away) == ["2 lines on slide 1"]
 
 
 def test_a_cropped_image_is_described_as_such():
