@@ -272,3 +272,17 @@ def sarif(r: Result, verbose: bool = False) -> str:
 
 
 FORMATS = {"text": text, "md": markdown, "json": as_json, "sarif": sarif}
+
+
+def is_report(content: str) -> bool:
+    """Whether this was written by this program, so that a new report may replace it."""
+    if content.startswith("# Documentation consistency report\n") or re.match(r'\{\s*"summary": "', content):
+        return True
+    if content.startswith("{"):
+        return '"name": "docsistent"' in content[:500]
+    # A text report ends with the summary. Documents can show one too, but not as their last words.
+    lines = [x for x in content.splitlines() if x.strip()]
+    end = lines[-2:] if lines and lines[-1].startswith(CAVEAT) else lines[-1:]
+    return bool(end) and bool(
+        re.match(r"(?:\W+ )?(?:\d+ documents: \d+ contradictions, |\d+ broken links in |links not checked)", end[0])
+    )

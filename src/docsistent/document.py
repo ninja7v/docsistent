@@ -5,7 +5,7 @@ from __future__ import annotations
 import difflib
 import re
 import urllib.parse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
 from textwrap import shorten
@@ -14,6 +14,7 @@ from .formats import Format, markup_of
 from .safe import join
 
 NUMBER_EVERY = 10  # lines with text
+LONG_LINE = 4000  # longer ones are cut, as places are given and texts are divided by lines
 
 
 @dataclass
@@ -107,21 +108,49 @@ class Chunk:
     excerpt: bool = False  # only here to be compared with other documents
 
 
+def width(line: str) -> int:
+    """The size, in characters of English: other scripts need two or three times as many tokens."""
+    return len(line) + 1 + (0 if line.isascii() else round(1.5 * sum(x > "\u024f" for x in line)))
+
+
+def wrapped(doc: Doc, limit: int = LONG_LINE) -> Doc:
+    """The document with its longest lines cut, at the end of a sentence or word if there is one."""
+    if all(width(x) <= limit for x in doc.lines):
+        return doc
+    lines, source = [], []
+    for n, line in enumerate(doc.lines, 1):
+        start = 0
+        while True:
+            size, end = 1.0, start  # counted like width
+            while end < len(line) and size + (more := 2.5 if line[end] > "\u024f" else 1) <= limit:
+                size, end = size + more, end + 1
+            if end < len(line):
+                half = (start + end) // 2
+                ends = [m.end() for m in re.finditer(r"\s+|[\u3001\u3002\uff0c\uff1b\uff01\uff1f]", line[half:end])]
+                end = half + ends[-1] if ends else max(start + 1, end)
+            lines.append(line[start:end])
+            source.append(doc.source_line(n))
+            start = end
+            if start >= len(line):
+                break
+    return replace(doc, lines=lines, linemap=source)
+
+
 def chunk(doc: Doc, max_chars: int = 9000) -> list[Chunk]:
-    """Split at headings where possible, never exceeding max_chars by more than a line."""
+    """Split at headings where possible. Only a line that is too long by itself can exceed max_chars, see `wrapped`."""
     breaks = {n for n, _, _ in doc.markup.headings(doc.lines)}
     chunks, start, size = [], 1, 0
     last_break = None
     for n, line in enumerate(doc.lines, 1):
         if n in breaks and n > start:
             last_break = n
-        if size + len(line) > max_chars and n > start:
+        while size + width(line) > max_chars and n > start:
             # Cut at the last heading unless that would leave a tiny piece.
             cut = last_break if last_break and last_break - start > (n - start) // 3 else n
             chunks.append(Chunk(doc, start, cut - 1))
             start, last_break = cut, None
-            size = sum(len(x) + 1 for x in doc.lines[cut - 1 : n - 1])
-        size += len(line) + 1
+            size = sum(map(width, doc.lines[cut - 1 : n - 1]))
+        size += width(line)
     if start <= len(doc.lines):
         chunks.append(Chunk(doc, start, len(doc.lines)))
     return [c for c in chunks if any(x.strip() for x in doc.lines[c.start - 1 : c.end])]

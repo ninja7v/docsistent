@@ -101,7 +101,8 @@ More than 10 are refused until you accept them with `--max-batches N`.
 The last way sends about 3 times the text, however large the set is.
 It can miss a contradiction between statements that share few words; `--compare all` compares everything, at a much higher price.
 
-Answers are cached in `.docsistent/cache`, so an interrupted run resumes where it stopped and an unchanged set costs nothing to check again.
+Answers are cached, so an interrupted run resumes where it stopped and an unchanged set costs nothing to check again.
+They quote your documents and are kept until you delete them, in your user folder: `%LOCALAPPDATA%\docsistent` on Windows, `~/Library/Caches/docsistent` on macOS, `~/.cache/docsistent` on Linux, or where `--cache-dir` says.
 Changing a file repeats the reading step for the parts it is in or is compared with, and possibly for the parts after it.
 
 ## What it can read
@@ -130,6 +131,8 @@ Other file types are refused.
 - `--crawl` stays on the starting host and in the starting page's folder.
   `https://example.com/docs` counts as the folder `/docs/`.
   Pages that cannot be read are listed as warnings.
+- A page on the internet cannot redirect to a server in your own network, whose text would then go to the AI provider.
+  To check such a server, give its own address.
 
 </details>
 
@@ -147,6 +150,8 @@ Other file types are refused.
 | `--second-reader MODEL` | Another model of the same provider that also reads everything, because two models miss different things. `none` switches it off. Only the default Claude model has one by default. |
 | `--check-urls` | Also requests the web addresses that local files link to. Only the answers 404 and 410 count as broken; other failures are mentioned on the terminal. |
 | `--baseline FILE` | Hides the findings accepted in this file, see [below](#accepting-findings). |
+| `--max-calls N` | Stops after N model calls of any size, not counting cached answers. Useful with `--mode deep`, whose number of calls is not known in advance. The same command then continues where it stopped. |
+| `--cache-dir DIR` | Keeps the saved answers in another folder. Use only a folder you trust: the answers in it are believed. |
 | `--smt-dir DIR` | Saves each solver-supported conflict as SMT-LIB, to replay in any solver. |
 | `-v` | Shows the logic used and the suspicions that were dismissed. |
 
@@ -180,8 +185,8 @@ baseline = "docsistent-baseline.json"
 fail-on = "gap"
 ```
 
-Also possible: `batch-chars`, `check-urls`, `compare`, `crawl`, `format`, `gitignore`, `max-batches`, `mode`, `model`, `passes`, `second-reader`, `workers`.
-`backend`, `base-url`, `output` and `smt-dir` are refused, so that a repository you downloaded cannot choose who receives your documents or which files are written.
+Also possible: `batch-chars`, `check-urls`, `compare`, `crawl`, `format`, `gitignore`, `max-batches`, `max-calls`, `mode`, `model`, `passes`, `second-reader`, `workers`.
+`backend`, `base-url`, `cache-dir`, `output` and `smt-dir` are refused, so that a repository you downloaded cannot choose who receives your documents, which files are written or which saved answers are used.
 
 ### In GitHub Actions
 
@@ -210,7 +215,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - uses: actions/cache@v6  # unchanged documents cost nothing
         with:
-          path: .docsistent/cache
+          path: ~/.cache/docsistent
           key: docsistent-${{ github.run_id }}
           restore-keys: docsistent-
       - run: uvx --from "docsistent[api]" docsistent docs/ --format sarif -o docsistent.sarif
@@ -282,7 +287,7 @@ Good to know:
 - **Accuracy has only been measured with Claude so far.**
   How well the others find problems is not known yet.
   Run the [benchmark](#how-well-it-works) with yours before you rely on it; results are welcome as an [issue](https://github.com/ninja7v/docsistent/issues).
-- Run the tool only in folders you trust as much as their documents: a repository can bring its own `pyproject.toml` options, baseline and `.docsistent/cache`, and so hide findings.
+- Run the tool only in folders you trust as much as their documents: a repository can bring its own `pyproject.toml` options and baseline, and so hide findings.
 
 <details>
 <summary><b>More about single tools and local models</b></summary>

@@ -14,7 +14,7 @@ from pathlib import Path
 from .document import Doc
 from .formats import LATEX, SUFFIXES, undefined_labels
 from .load import USER_AGENT
-from .safe import join
+from .safe import PublicRedirects, join, public_opener
 
 # A missing target counts as a file only with one of these; "releases/v1.2" is a route.
 FILE_SUFFIXES = (SUFFIXES - {".html"}) | {
@@ -189,12 +189,12 @@ def _public(url: str) -> bool:
     return not re.search(r"(^|\.)(example\.(com|org|net)|example|test|invalid|local|localhost|internal|lan)$", host)
 
 
-class _PublicOnly(urllib.request.HTTPRedirectHandler):
+class _PublicOnly(PublicRedirects):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return super().redirect_request(req, fp, code, msg, headers, newurl) if _public(newurl) else None
 
 
-_open = urllib.request.build_opener(_PublicOnly).open
+_open = public_opener(_PublicOnly)
 
 
 def _status(url: str) -> int | str:

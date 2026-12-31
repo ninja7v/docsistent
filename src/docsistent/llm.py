@@ -139,7 +139,12 @@ def parse(answer: str | dict, schema: dict) -> dict:
 
 class LLM:
     def __init__(
-        self, backend: str = "auto", model: str | None = None, cache: Path | None = None, base_url: str | None = None
+        self,
+        backend: str = "auto",
+        model: str | None = None,
+        cache: Path | None = None,
+        base_url: str | None = None,
+        max_calls: int | None = None,
     ):
         if model and model.startswith("-"):  # would be read as an option of the program that is called
             raise LLMError(f"unexpected characters in the model name {model!r}")
@@ -152,6 +157,7 @@ class LLM:
         self.base_url = base_url
         self.tokens = [0, 0]  # read and written; only the chat APIs report them
         self.calls = self.cached = 0
+        self.max_calls, self._started = max_calls, 0  # counts failed calls too, as they can cost money
         self.cost = 0.0  # list price; only the CLI backend reports it
         self.stage_cost: dict[str, float] = {}
         self._lock = threading.Lock()
@@ -201,13 +207,18 @@ class LLM:
         if file and file.exists():
             try:
                 data = json.loads(file.read_text(encoding="utf-8"))
+            except ValueError:
+                data = None
+            if fits(data, schema):  # otherwise it is damaged, so ask again
                 with self._lock:
                     self.cached += 1
                 return data
-            except ValueError:
-                pass
         call = {"api": self._api, "cli": self._cli}.get(self.backend, self._other)
         for attempt in (1, 2):
+            with self._lock:
+                if self.max_calls is not None and self._started >= self.max_calls:
+                    raise Unavailable(f"the limit of {self.max_calls} model calls is reached (--max-calls)")
+                self._started += 1
             try:
                 if self.backend in ("api", *chat.PROVIDERS):
                     data = call(system, prompt, schema, effort, stage, model)

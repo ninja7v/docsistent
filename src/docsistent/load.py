@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .document import Doc
 from .formats import SUFFIXES, format_of, format_of_response
-from .safe import which
+from .safe import OwnNetwork, in_own_network, open_public, which
 
 SKIP_DIRS = {"node_modules", "__pycache__", "venv", "site-packages"}
 USER_AGENT = "Mozilla/5.0 (compatible; docsistent)"
@@ -44,12 +44,16 @@ def _ascii_url(url: str) -> str:
     return urllib.parse.urlunsplit((parts.scheme, host, quote(parts.path), quote(parts.query), ""))
 
 
-def _fetch(url: str) -> Doc:
+def _fetch(url: str, own: bool | None = None) -> Doc:
+    """`own` says that the user named a server in their own network. Only then may anything in there be read:
+    a site on the internet could redirect to it, and the text would go to the AI provider.
+    """
+    own = in_own_network(url) if own is None else own
     m = re.match(r"https://github\.com/([^/]+/[^/]+)/blob/(.+)", url)
     target = f"https://raw.githubusercontent.com/{m[1]}/{m[2]}" if m else url
     try:
         req = urllib.request.Request(_ascii_url(target), headers={"User-Agent": USER_AGENT})
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with (urllib.request.urlopen if own else open_public)(req, timeout=30) as r:
             body, ctype, final = r.read(MAX_PAGE + 1), r.headers.get_content_type(), r.geturl()
             charset = r.headers.get_content_charset()
             if len(body) <= MAX_PAGE and r.length:  # a limited read does not complain about a cut page
@@ -57,6 +61,9 @@ def _fetch(url: str) -> Doc:
     except urllib.error.HTTPError as e:
         raise (NotADocument if e.code in (404, 410) else LoadError)(f"cannot fetch {url}: {e}") from e
     except (OSError, ValueError, http.client.HTTPException) as e:
+        why = getattr(e, "reason", e)
+        if isinstance(why, OwnNetwork):
+            raise LoadError(f"{url} leads into your own network: {why}. Name that address itself to read it") from e
         raise LoadError(f"cannot fetch {url}: {e!r}") from e
     if len(body) > MAX_PAGE:
         raise LoadError(f"{url} is too large")
@@ -165,6 +172,7 @@ def _crawl(
     """Breadth-first fetch of pages below the starting URL's folder."""
     url = url.split("#")[0]
     host, folder = _folder(url)
+    own = in_own_network(url)  # once: a later answer for the same name could be another one
     queue, seen, docs = deque([url]), {url}, []
 
     def inside(u):
@@ -185,7 +193,7 @@ def _crawl(
     while queue and len(docs) < limit:
         current = queue.popleft()
         try:
-            doc = _fetch(current)
+            doc = _fetch(current, own)
         except LoadError as e:
             if not docs:
                 raise

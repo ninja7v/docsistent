@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 
 from . import prompts as P
-from .document import Chunk, Doc, chunk, locate, nearest
+from .document import LONG_LINE, Chunk, Doc, chunk, locate, nearest, width, wrapped
 from .links import BrokenLink, check_links
 from .llm import LLMError, Unavailable
 from .logic import Conflict, Rule, RuleError, Theory, Var
@@ -149,6 +149,7 @@ class Checker:
             links=check_links(docs),
             images=[(d.name, d.source_line(n), target) for d in docs for n, target in d.images()],
         )
+        docs = self.prepared(docs)
         self.by_name = {d.name: d for d in docs}
         candidates = self.read(docs, res)
         self.log(f"{len(candidates)} suspicions from reading")
@@ -319,6 +320,10 @@ class Checker:
 
     # --- reader route ----------------------------------------------------
 
+    def prepared(self, docs: list[Doc]) -> list[Doc]:
+        """Without lines that are too long to keep the calls within their size."""
+        return [wrapped(d, min(LONG_LINE, self.batch_chars // 4)) for d in docs]
+
     def batches(self, docs: list[Doc]) -> list[list[Chunk]]:
         """What is read together in one call, per pass."""
         pieces = [c for d in docs for c in chunk(d, self.batch_chars // 2)]
@@ -372,12 +377,16 @@ class Checker:
             text = show(batch) + (f"\n\nThis is review pass {n + 1}." if n else "")
             return self.llm.ask(P.READ, text, P.READ_SCHEMA, "medium", "read", **more)["findings"]
 
-        out = []
+        out, dropped = [], 0
         for items in self._map(one, jobs, "reading", res):
             for it in items:
                 evidence = [self._evidence(e, res) for e in it["evidence"]]
                 if evidence and all(evidence):
                     out.append(Finding(evidence, {"reader"}, it["explanation"]))
+                else:
+                    dropped += 1
+        if dropped:
+            self.log(f"{dropped} suspicions left out, because what they quote is not in the documents")
         return out
 
     def _evidence(self, e: dict, res: Result) -> Evidence | None:
@@ -389,11 +398,8 @@ class Checker:
         if at:
             return Evidence(doc.name, *at, e["quote"])
         res.stats["inexact_quotes"] = res.stats.get("inexact_quotes", 0) + 1
-        if doc and 1 <= e["line"] <= len(doc.lines):
-            line = nearest(doc, e["quote"], e["line"]) or e["line"]  # the judge also sees the lines around it
-            if doc.lines[line - 1].strip():
-                return Evidence(doc.name, line, line, doc.lines[line - 1].strip())
-        return None
+        line = nearest(doc, e["quote"], e["line"]) if doc else None
+        return Evidence(doc.name, line, line, doc.lines[line - 1].strip()) if line else None
 
     def _elsewhere(self, e: dict) -> Doc | None:
         """The document that a quote really comes from: models mix up folders, and files with similar names."""
@@ -497,9 +503,7 @@ class Checker:
 
 
 def chars(c: Chunk) -> int:
-    """The size, in characters of English: other scripts need two or three times as many tokens."""
-    lines = c.doc.lines[c.start - 1 : c.end]
-    return sum(len(x) + 1 + (0 if x.isascii() else round(1.5 * sum(y > "\u024f" for y in x))) for x in lines)
+    return sum(map(width, c.doc.lines[c.start - 1 : c.end]))
 
 
 def _excerpts(chunks: list[Chunk]) -> str:

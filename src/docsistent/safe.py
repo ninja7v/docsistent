@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import http.client
+import ipaddress
 import re
 import shutil
+import socket
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -40,3 +44,89 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 # urllib would send the API key along to wherever it is redirected.
 open_without_redirects = urllib.request.build_opener(_NoRedirect).open
+
+
+class OwnNetwork(OSError):
+    """Something from outside points at this computer or at the network around it."""
+
+    def __init__(self, host: str):
+        super().__init__(f"{host} is in your own network")
+
+
+def is_public(ip: str) -> bool:
+    address = ipaddress.ip_address(ip.split("%")[0])
+    address = getattr(address, "ipv4_mapped", None) or address
+    return address.is_global and not address.is_multicast
+
+
+def _addresses(host: str, port: int | None = None) -> list[str]:
+    return list(dict.fromkeys(x[4][0] for x in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)))
+
+
+def in_own_network(url: str) -> bool:
+    """Whether the host has an address that is not on the internet. False if it cannot be looked up."""
+    try:
+        return not all(map(is_public, _addresses(urllib.parse.urlsplit(url).hostname or "")))
+    except (OSError, ValueError):
+        return False
+
+
+def _connect(address, timeout=None, source_address=None, **_) -> socket.socket:
+    """Connects to the address that was checked: a second lookup of the name could give another one."""
+    host, port = address
+    ips = [ip for ip in _addresses(host, port) if is_public(ip)]
+    if not ips:
+        raise OwnNetwork(host)
+    for ip in ips:
+        try:
+            return socket.create_connection((ip, port), timeout, source_address)
+        except OSError as e:
+            error = e
+    raise error
+
+
+class _PublicHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._create_connection = _connect
+
+
+class _PublicHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self._create_connection = _connect
+
+
+# A proxy is usually in the own network itself, and decides what can be reached through it.
+class _PublicHTTP(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(http.client.HTTPConnection if req.has_proxy() else _PublicHTTPConnection, req)
+
+
+class _PublicHTTPS(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        proxied = req.has_proxy() or req._tunnel_host
+        connection = http.client.HTTPSConnection if proxied else _PublicHTTPSConnection
+        return self.do_open(connection, req, context=self._context)
+
+
+class PublicRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parts = urllib.parse.urlsplit(newurl)
+        if parts.scheme not in ("http", "https"):  # FTP would use a connection that is not checked
+            raise urllib.error.HTTPError(req.full_url, code, f"redirected to {newurl}", headers, fp)
+        try:
+            public = is_public(parts.hostname or "")
+        except ValueError:  # a name, which is looked up when connecting
+            public = True
+        if not public:
+            raise OwnNetwork(parts.hostname)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def public_opener(redirects: type[PublicRedirects] = PublicRedirects):
+    """Like urlopen, but it never connects to the own network, wherever names and redirects lead."""
+    return urllib.request.build_opener(_PublicHTTP, _PublicHTTPS, redirects).open
+
+
+open_public = public_opener()

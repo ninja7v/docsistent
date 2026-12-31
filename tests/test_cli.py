@@ -110,3 +110,62 @@ def test_documents_cannot_control_the_terminal(run, tmp_path):
     (tmp_path / "docs" / "b.md").write_text("# B\n[x](\x1b[2Jno.md)", encoding="utf-8")
     out = run(Fake(), "--mode", "links")[1]
     assert "no.md" in out and "\x1b" not in out
+
+
+@pytest.mark.parametrize("fmt", ["text", "md", "json", "sarif"])
+def test_a_report_replaces_a_report_but_never_a_document(run, tmp_path, fmt):
+    for args in (["--format", fmt], ["--format", fmt, "--mode", "links"], ["--format", fmt, "-v"]):
+        for _ in range(2):
+            assert run(Fake(), "-o", "docs/report.md", *args)[0] == 1, args
+    text = (tmp_path / "docs" / "a.md").read_text(encoding="utf-8")
+    (tmp_path / "docs" / "broken.pdf").write_bytes(b"not a PDF")  # is not among the loaded documents
+    for args in (["docs/a.md"], ["docs/a.md", "--exclude", "a.md"], ["docs/broken.pdf"]):
+        llm = Fake()
+        assert run(llm, "--format", fmt, "-o", *args)[0] == 2 and "overwrite" in run.err and not llm.seen
+    assert (tmp_path / "docs" / "a.md").read_text(encoding="utf-8") == text
+
+
+def test_an_included_file_is_not_overwritten(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    Path("main.tex").write_text(r"\input{part}", encoding="utf-8")
+    Path("part.tex").write_text("Text.", encoding="utf-8")
+    assert cli.main(["main.tex", "-o", "part.tex", "--mode", "links"]) == 2
+    assert Path("part.tex").read_text(encoding="utf-8") == "Text."
+
+
+def test_answers_that_come_with_a_repository_are_not_used(run, tmp_path, monkeypatch):
+    used = []
+    (tmp_path / ".docsistent" / "cache").mkdir(parents=True)
+    run(Fake())
+    assert "are not used" in run.err
+    monkeypatch.setattr(cli, "LLM", lambda backend, model, cache, *a: used.append(cache) or 1 / 0)
+    cli.main(["docs"])
+    cli.main(["docs", "--cache-dir", "mine"])
+    cli.main(["docs", "--no-cache"])
+    assert tmp_path not in used[0].parents and used[1:] == [Path("mine"), None]
+
+
+def test_dry_run_of_deep_mode_counts_the_extraction(run):
+    out = run(Fake(), "--dry-run", "--mode", "deep", "--max-calls", "9")[1]
+    assert "Deep mode adds 2 to extract" in out and "stop at 9" in out
+
+
+def test_an_unusable_cache_is_noticed_before_any_call(run, tmp_path, monkeypatch):
+    (tmp_path / "file").write_text("x", encoding="utf-8")
+    llm = Fake()
+    assert run(llm, "--cache-dir", "file/sub")[0] == 2 and "--no-cache" in run.err and not llm.seen
+    monkeypatch.setattr(cli, "user_cache", lambda: None)
+    assert run(llm)[0] == 2 and "--cache-dir" in run.err and not llm.seen
+    assert run(llm, "--no-cache")[0] == 1
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+def test_the_program_starts_without_a_user_folder(monkeypatch, platform):
+    def nobody():
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(cli.sys, "platform", platform)
+    monkeypatch.setattr(cli.Path, "home", nobody)
+    for name in ("LOCALAPPDATA", "XDG_CACHE_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    assert cli.user_cache() is None and cli.parser().parse_args(["docs"])

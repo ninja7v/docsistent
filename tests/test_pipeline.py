@@ -70,7 +70,7 @@ class Fake:
                             {"document": "b.md", "line": 2, "quote": "defaults to 60 seconds"},
                         ],
                     },
-                    {"explanation": "made up", "evidence": [{"document": "a.md", "line": 1, "quote": "not there"}]},
+                    {"explanation": "made up", "evidence": [{"document": "a.md", "line": 1, "quote": "Client"}]},
                 ]
             }
         if system == P.SAME:
@@ -124,15 +124,18 @@ def test_misquoted_evidence_shows_the_real_line():
             if system == P.READ:
                 return {
                     "findings": [
-                        {"explanation": "x", "evidence": [{"document": "a.md", "line": 2, "quote": "wrong words"}]},
+                        {"explanation": "x", "evidence": [{"document": "a.md", "line": 2, "quote": near}]},
+                        {"explanation": "w", "evidence": [{"document": "a.md", "line": 2, "quote": "wrong words"}]},
                         {"explanation": "y", "evidence": [{"document": "a.md", "line": 99, "quote": "wrong words"}]},
                         {"explanation": "z", "evidence": [{"document": "zzz", "line": 1, "quote": "wrong words"}]},
                     ]
                 }
             return super().ask(system, prompt, *a, **k)
 
-    (f,) = Checker(Misquote()).run(DOCS).findings
-    assert f.evidence[0].quote == "The default timeout is 30 seconds."
+    near, notes = "the default timeout was 30 seconds", []
+    (f,) = Checker(Misquote(), log=notes.append).run(DOCS).findings
+    assert f.evidence[0].quote == "The default timeout is 30 seconds." and f.reason == "x"
+    assert any(x.startswith("3 suspicions left out") for x in notes)
 
 
 def test_misquoted_evidence_is_searched_around_the_line():
@@ -161,13 +164,12 @@ def test_a_quote_is_found_although_the_document_is_named_wrongly():
     assert place("z/c.md", "5 files.") is None  # too short to be sure
 
 
-def test_the_document_is_kept_if_the_quote_cannot_be_placed_in_another():
+def test_a_quote_that_is_nowhere_does_not_get_another_line_as_evidence():
     c = Checker(Fake())
     long = [f"word number {n}" for n in range(20)]  # more lines than a quote may have
     c.by_name = {"a.md": Doc("a.md", ["The limit is 5 files."]), "b.md": Doc("b.md", long)}
     for quote in (" ".join(long), "-" * 20):
-        e = c._evidence({"document": "a.md", "line": 1, "quote": quote}, Result([]))
-        assert (e.doc, e.quote) == ("a.md", "The limit is 5 files.")
+        assert c._evidence({"document": "a.md", "line": 1, "quote": quote}, Result([])) is None
 
 
 def test_reading_text_is_short_but_keeps_every_word():

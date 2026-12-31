@@ -16,6 +16,7 @@ ALLOWED = (
     "format",
     "gitignore",
     "max-batches",
+    "max-calls",
     "mode",
     "model",
     "passes",
@@ -23,8 +24,8 @@ ALLOWED = (
     "workers",
 )
 # The file can come with somebody else's repository, so it must not decide who receives the documents
-# and the API key, nor which files are written.
-REFUSED = ("backend", "base-url", "output", "smt-dir")
+# and the API key, which files are written, nor which saved answers are believed.
+REFUSED = ("backend", "base-url", "cache-dir", "output", "smt-dir")
 
 
 class ConfigError(Exception):

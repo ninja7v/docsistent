@@ -43,7 +43,8 @@ def test_exclude(run, tmp_path):
 
 def test_exclude_applies_to_crawled_pages(monkeypatch):
     pages = {"https://x.org/d/": ["v1/a", "b"], "https://x.org/d/b": []}  # fetching v1/a would be a KeyError
-    monkeypatch.setattr("docsistent.load._fetch", lambda u: Doc(u, ["text"], url=u, links=pages[u]))
+    monkeypatch.setattr("docsistent.load.in_own_network", lambda u: False)
+    monkeypatch.setattr("docsistent.load._fetch", lambda u, own: Doc(u, ["text"], url=u, links=pages[u]))
     assert len(load(["https://x.org/d/"], 9, exclude=["v1"])) == 2
 
 

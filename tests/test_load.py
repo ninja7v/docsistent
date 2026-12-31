@@ -1,12 +1,14 @@
+import random
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
 from docsistent import load as load_module
-from docsistent.document import Doc, chunk, locate
+from docsistent.document import Doc, chunk, locate, width, wrapped
 from docsistent.links import check_links
 from docsistent.load import LoadError, load
+from docsistent.pipeline import Checker, chars
 
 
 def test_locate_ignores_markup_and_wrapping():
@@ -119,7 +121,7 @@ def web(monkeypatch):
     def install(pages):
         got = []
 
-        def fetch(url):
+        def fetch(url, own):
             got.append(url)
             page = pages[url]
             if isinstance(page, Exception):
@@ -128,6 +130,7 @@ def web(monkeypatch):
             return Doc(url, ["text"], url=final, links=links)
 
         monkeypatch.setattr(load_module, "_fetch", fetch)
+        monkeypatch.setattr(load_module, "in_own_network", lambda url: False)  # no lookups
         return got
 
     return install
@@ -234,3 +237,44 @@ def test_links_out_of_the_folder_are_not_followed(tmp_path):
 def test_impossible_link_targets(tmp_path, target):
     (tmp_path / "a.md").write_text(f"[x]({target})", encoding="utf-8")
     assert [b.reason for b in check_links(load([str(tmp_path / "a.md")]))] == ["file does not exist"]
+
+
+@pytest.mark.parametrize("size", [2000, 20_000, 100_000])
+@pytest.mark.parametrize("compare", ["all", "related"])
+def test_no_call_is_larger_than_the_limit(size, compare):
+    texts = {
+        "words": ["word " * 30_000],
+        "no-space": ["x" * 30_000],
+        "japanese": ["\u65e5\u672c\u8a9e\u3002" * 9000],
+        "lines": ["\u65e5\u672c" * 40] * 300,
+        "headings": [x for n in range(300) for x in (f"# Part {n}", "text " * (n % 90))],
+    }
+    checker = Checker(None, batch_chars=size, compare=compare)
+    docs = checker.prepared([Doc(f"{k}.md", v) for k, v in texts.items()])
+    for d in docs:
+        assert "".join(d.lines) == "".join(texts[d.name[:-3]])
+    batches = checker.batches(docs)
+    assert max(sum(map(chars, b)) for b in batches) <= size
+    for d in docs:
+        seen = {n for b in batches for c in b if c.doc is d for n in range(c.start, c.end + 1)}
+        assert all(n in seen for n, x in enumerate(d.lines, 1) if x.strip())
+
+
+def test_a_quote_in_a_very_long_line_keeps_its_place():
+    long = "Filler words here. " * 600 + "The limit is 5 files. " + "More words follow. " * 600
+    doc = Doc("a.md", ["# A", long, "End."])
+    cut = wrapped(doc)
+    start, _ = locate(cut, "The limit is 5 files.")
+    assert len(cut.lines) > 5 and cut.source_line(start) == 2 and cut.source_line(len(cut.lines)) == 3
+    assert wrapped(Doc("b.md", ["short"])).linemap is None
+
+
+def test_cut_lines_lose_nothing_and_fit():
+    pick = random.Random(3)
+    for _ in range(1000):
+        texts = ["".join(pick.choice("ab \u65e5\u3002\u00e9") for _ in range(pick.randint(0, 300))) for _ in range(2)]
+        limit = pick.choice([20, 50, 51])
+        cut = wrapped(Doc("a.md", texts), limit)
+        assert max(map(width, cut.lines)) <= limit
+        for n, text in enumerate(texts, 1):
+            assert "".join(x for i, x in enumerate(cut.lines, 1) if cut.source_line(i) == n) == text

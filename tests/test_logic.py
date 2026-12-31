@@ -1,3 +1,5 @@
+import random
+
 import pytest
 
 from docsistent.logic import Rule, Theory, Var
@@ -114,3 +116,47 @@ def test_numeric_membership_in_a_condition():
 def test_overflowing_number_rejects_only_that_rule():
     t = Theory([T], [Rule("a", "True", "timeout < 1e999"), Rule("b", "True", "timeout == 1")])
     assert [r.claim for r, _ in t.errors] == ["a"] and len(t.rules) == 1
+
+
+@pytest.mark.parametrize(
+    "sort, a, b, context",
+    [
+        ("int", "n < 10", "n > 12", "10 <= n <= 12"),
+        ("int", "n <= 9", "n >= 11", "n == 10"),
+        ("int", "n <= 9", "n >= 10", None),
+        ("real", "n <= 9", "n >= 10", "9 < n < 10"),
+        ("real", "n < 0.5", "n >= 0.75", "1/2 <= n < 3/4"),
+        ("real", "n < 0.0001", "n > 0.0001", "n == 1/10000"),
+        ("real", "n <= 0.0001", "n > 0.0002", "1/10000 < n <= 1/5000"),
+        ("int", "n == 80", "n == 443", None),  # two cases, not a range with a hole
+        ("int", "n < 10", "n > 5", None),
+    ],
+)
+def test_gap_between_ranges(sort, a, b, context):
+    vs = [Var("n", sort), Var("small", "bool")]
+    found = Theory(vs, [Rule("a", a, "small"), Rule("b", b, "not small")]).gaps()
+    assert [g.context for g in found] == ([context] if context else [])
+    other = Theory([*vs, Var("x", "bool")], [Rule("a", a, "small"), Rule("b", b, "x")]).gaps()
+    assert all(" == " in g.context for g in other)  # only a single value, if the rules are about different things
+
+
+def test_gaps_agree_with_trying_every_value():
+    """Every hole between two ranges, for random ranges that all say something about the same variable."""
+    pick = random.Random(1)
+    for _ in range(60):
+        rules, covered = [], set()
+        for n in range(pick.randint(2, 4)):
+            a = pick.randint(-9, 9)
+            b = a + pick.randint(1, 6)
+            low, high = (n == 0), (n == 1)
+            rules.append(Rule(str(n), f"n <= {b}" if low else f"n >= {a}" if high else f"{a} <= n <= {b}", "x == 1"))
+            covered |= set(range(-30 if low else a, 31 if high else b + 1))
+        holes, start = set(), None
+        for v in range(-30, 31):
+            if v not in covered and start is None:
+                start = v
+            if v in covered and start is not None:
+                holes.add(f"n == {start}" if start == v - 1 else f"{start} <= n <= {v - 1}")
+                start = None
+        found = Theory([Var("n", "int"), Var("x", "int")], rules).gaps()
+        assert {g.context for g in found} == holes, [r.when for r in rules]

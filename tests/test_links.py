@@ -122,7 +122,9 @@ def test_only_missing_pages_are_broken(tmp_path, monkeypatch):
     assert any("403" in x for x in log) and any("timed out" in x for x in log)
 
 
-def test_status_asks_again_when_head_is_refused():
+def test_status_asks_again_when_head_is_refused(monkeypatch):
+    monkeypatch.setattr("docsistent.safe.is_public", lambda ip: True)  # the server is on this computer
+
     class Server(BaseHTTPRequestHandler):
         def do_HEAD(self):
             self.send_error(404)

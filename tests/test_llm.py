@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from docsistent.llm import LLM, STR, LLMError, Unavailable, obj
+from docsistent.llm import LLM, STR, LLMError, Unavailable, arr, obj
 
 SCHEMA = obj(x=STR)
 
@@ -164,3 +164,34 @@ def test_cli_failures(claude, answer, error, calls):
     with pytest.raises(error):
         LLM("cli").ask("s", "p", SCHEMA)
     assert len(seen) == calls
+
+
+def test_a_saved_answer_of_another_form_is_not_used(claude, tmp_path):
+    claude({})
+    llm = LLM("cli", cache=tmp_path)
+    schema = obj(findings=arr(STR))
+    asked = []
+    llm._cli = lambda *a: asked.append(1) or {"findings": ["x"]}
+    assert llm.ask("s", "p", schema) == llm.ask("s", "p", schema) == {"findings": ["x"]} and len(asked) == 1
+    (file,) = tmp_path.glob("*.json")
+    for bad in ('{"findings": "x"}', "[]", "{", "null"):
+        file.write_text(bad, encoding="utf-8")
+        assert llm.ask("s", "p", schema) == {"findings": ["x"]}
+    assert len(asked) == 5
+
+
+def test_the_number_of_calls_can_be_limited(claude, tmp_path):
+    claude({})
+    llm = LLM("cli", cache=tmp_path, max_calls=2)
+
+    def failing_first(*a):
+        if llm._started == 1:
+            raise LLMError("boom")
+        return {"x": "y"}
+
+    llm._cli = failing_first
+    schema = obj(x=STR)
+    assert llm.ask("s", "p", schema) == {"x": "y"}  # the failed try counts too
+    with pytest.raises(Unavailable, match="limit of 2"):
+        llm.ask("s", "other", schema)
+    assert llm.ask("s", "p", schema) == {"x": "y"}  # saved answers are free

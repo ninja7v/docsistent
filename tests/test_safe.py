@@ -1,5 +1,6 @@
 import os
 import shutil
+import socket
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -9,14 +10,19 @@ import pytest
 
 from docsistent import chat, links
 from docsistent.llm import LLM, LLMError
-from docsistent.load import load
-from docsistent.safe import which
+from docsistent.load import LoadError, load
+from docsistent.load import _fetch as load_page
+from docsistent.safe import is_public, public_opener, which
 
 
 @pytest.fixture
 def redirect():
     """A server that redirects to a second one, and the requests that the second one gets."""
-    got = []
+    got, where = [], []
+
+    class Redirect(tuple):
+        def to(self, target):  # None: the first server answers by itself
+            where.append(target)
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -24,12 +30,12 @@ def redirect():
             self.do_GET()
 
         def do_GET(self):
-            if self.server is second:
+            if self.server is second or where == [None]:
                 got.append(self.headers.get("Authorization"))
                 self.send_response(200)
             else:
                 self.send_response(302)
-                self.send_header("Location", f"http://127.0.0.1:{second.server_port}/")
+                self.send_header("Location", where[0] if where else f"http://127.0.0.1:{second.server_port}/")
             self.end_headers()
 
         do_HEAD = do_GET
@@ -40,7 +46,7 @@ def redirect():
     first, second = (HTTPServer(("127.0.0.1", 0), Handler) for _ in range(2))
     for s in (first, second):
         threading.Thread(target=s.serve_forever, args=(0.01,), daemon=True).start()
-    yield f"http://127.0.0.1:{first.server_port}", got
+    yield Redirect((f"http://127.0.0.1:{first.server_port}", got))
     for s in (first, second):
         s.shutdown()
         s.server_close()
@@ -54,9 +60,64 @@ def test_the_api_key_does_not_follow_a_redirect(redirect, monkeypatch):
     assert not got
 
 
-def test_checked_links_do_not_lead_into_the_own_network(redirect):
+def test_checked_links_do_not_lead_into_the_own_network(redirect, monkeypatch):
     url, got = redirect
-    assert links._status(url) == 302 and not got
+    assert "own network" in links._status(url)  # whatever the name in the link looks like
+    assert "own network" in links._status(url.replace("127.0.0.1", "localhost"))
+    monkeypatch.setattr("docsistent.safe.is_public", lambda ip: True)
+    assert links._status(url) == 302 and not got  # the address in the redirect
+
+
+@pytest.mark.parametrize("target", ["http://127.0.0.2/", "http://inside.test/", "ftp://127.0.0.1/"])
+def test_a_page_cannot_lead_into_the_own_network(redirect, monkeypatch, target):
+    """Its text would go to the AI provider."""
+    url, got = redirect
+    monkeypatch.setattr("docsistent.safe.is_public", lambda ip: ip == "127.0.0.1")  # where the first server is
+    lookup = socket.getaddrinfo
+
+    def fake(host, *a, **k):
+        return lookup("127.0.0.2" if host == "inside.test" else host, *a, **k)
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
+    redirect.to(target)
+    with pytest.raises(LoadError, match="ftp" if target.startswith("ftp") else "own network"):
+        load_page(url)
+    assert not got
+
+
+def test_a_server_in_the_own_network_can_be_named(redirect):
+    url, got = redirect
+    assert load_page(url).url and len(got) == 1
+
+
+@pytest.mark.parametrize(
+    "ip, public",
+    [
+        ("8.8.8.8", True),
+        ("2606:4700::1111", True),
+        ("127.0.0.1", False),
+        ("10.0.0.1", False),
+        ("169.254.169.254", False),
+        ("100.64.0.1", False),
+        ("224.0.0.1", False),
+        ("0.0.0.0", False),
+        ("::1", False),
+        ("fe80::1%eth0", False),
+        ("::ffff:127.0.0.1", False),
+    ],
+)
+def test_public_addresses(ip, public):
+    assert is_public(ip) == public
+
+
+def test_a_proxy_in_the_own_network_works(redirect, monkeypatch):
+    url, got = redirect
+    redirect.to(None)
+    monkeypatch.setenv("http_proxy", url)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    with public_opener()("http://example.org/", timeout=5) as r:
+        assert r.status == 200 and len(got) == 1
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="only Windows looks in the current folder")

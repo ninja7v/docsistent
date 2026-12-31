@@ -10,12 +10,13 @@ import ast
 import math
 from dataclasses import dataclass, field
 from fractions import Fraction
-from itertools import combinations
+from itertools import combinations, pairwise
 
 import z3
 
 TIMEOUT_MS = 3000
 MAX_CONFLICTS = 12
+MAX_REGIONS = 60  # with more, only single values are searched for gaps
 
 
 class RuleError(ValueError):
@@ -58,6 +59,19 @@ class _Compiled:
     @property
     def formula(self):
         return z3.Implies(self.when, self.then)
+
+
+@dataclass(frozen=True)
+class _Region:
+    """A threshold, or the values between two of them. None means no end."""
+
+    start: Fraction | None
+    end: Fraction | None
+    value: Fraction  # one that is in it
+
+    @property
+    def single(self) -> bool:
+        return self.start is not None and self.start == self.end
 
 
 class Theory:
@@ -330,30 +344,70 @@ class Theory:
         """A constant of the same sort as the variable."""
         return z3.IntVal(int(q), self.ctx) if self.vars[name].sort == "int" else z3.RealVal(str(q), self.ctx)
 
+    def _regions(self, x: str, cuts: list[Fraction]) -> list[_Region]:
+        """The number line, cut at every threshold into single values and what lies between them."""
+        is_int, out = self.vars[x].sort == "int", []
+        for a, b in pairwise([None, *cuts, None]):
+            if a is not None and (not is_int or a.denominator == 1):
+                out.append(_Region(a, a, a))
+            if is_int:
+                first = None if a is None else Fraction(math.floor(a) + 1)
+                last = None if b is None else Fraction(math.ceil(b) - 1)
+                if first is not None and last is not None and first > last:
+                    continue
+                value = first if first is not None else last
+            else:
+                value = b - 1 if a is None else a + 1 if b is None else (a + b) / 2
+            out.append(_Region(a, b, value))
+        return out
+
+    def _between(self, x: str, first: _Region, last: _Region) -> str:
+        """The values from one region to another, as a condition."""
+        a, b = first.start, last.end
+        if self.vars[x].sort == "int":
+            a = a if first.single else Fraction(math.floor(a) + 1)
+            b = b if last.single else Fraction(math.ceil(b) - 1)
+            return f"{x} == {a}" if a == b else f"{a} <= {x} <= {b}"
+        if first.single and first is last:
+            return f"{x} == {a}"
+        return f"{a} {'<=' if first.single else '<'} {x} {'<=' if last.single else '<'} {b}"
+
     def gaps(self) -> list[Conflict]:
-        """Values exactly on a threshold that no rule covers although both neighbours are covered."""
+        """Values that no rule covers although those on both sides are covered."""
         out = []
-        for x, c in sorted({t for r in self.rules for t in r.thresholds}):
-            involved = [r for r in self.rules if (x, c) in r.thresholds]
-            is_int = self.vars[x].sort == "int"
-            if len(involved) < 2 or (is_int and c.denominator != 1):
-                continue
-            step = Fraction(1) if is_int else Fraction(1, 1000)
+        for x in sorted({name for r in self.rules for name, _ in r.thresholds}):
+            regions = self._regions(x, sorted({c for r in self.rules for name, c in r.thresholds if name == x}))
             # The two halves often set different variables, so coverage is judged on
             # every rule whose condition mentions x, whatever it concludes.
             cover = z3.Or([r.when for r in self.rules if x in r.when_vars])
-            below, on, above = (z3.substitute(cover, (self.z[x], self._number(x, q))) for q in (c - step, c, c + step))
-            query = [z3.Not(on), below, above, self.z[x] == self._number(x, c)]
-            if self._solver(*query).check() == z3.sat:
-                names = frozenset().union(*(r.when_vars for r in involved))
-                out.append(
-                    Conflict(
-                        "gap",
-                        tuple(dict.fromkeys(r.rule.claim for r in involved)),
-                        f"{x} == {c}",
-                        self._scenario(names, *query),
-                    )
-                )
+            covered = [z3.substitute(cover, (self.z[x], self._number(x, r.value))) for r in regions]
+            reported: set[int] = set()
+            most = len(regions) - 2 if len(regions) <= MAX_REGIONS else 1
+            for size in range(1, most + 1):
+                for i in range(1, len(regions) - size):
+                    j = i + size - 1
+                    if reported & set(range(i, j + 1)):
+                        continue
+                    first, last = regions[i], regions[j]
+                    left = [r for r in self.rules if (x, first.start) in r.thresholds]
+                    right = [r for r in self.rules if (x, last.end) in r.thresholds]
+                    involved = [r for r in self.rules if r in left or r in right]
+                    if len(involved) < 2:
+                        continue
+                    query = [z3.Not(covered[k]) for k in range(i, j + 1)]
+                    query += [covered[i - 1], covered[j + 1], self.z[x] == self._number(x, first.value)]
+                    if not (size == 1 and first.single):
+                        # Between two ranges about the same thing. Rules for port 80 and port 443 leave nothing out.
+                        if not any(a is not b and a.then_vars & b.then_vars for a in left for b in right):
+                            continue
+                        query += [covered[i - 2]] if regions[i - 1].single else []
+                        query += [covered[j + 2]] if regions[j + 1].single else []
+                    if self._solver(*query).check() == z3.sat:
+                        reported |= set(range(i, j + 1))
+                        names = frozenset().union(*(r.when_vars for r in involved))
+                        claims = tuple(dict.fromkeys(r.rule.claim for r in involved))
+                        context = self._between(x, first, last)
+                        out.append(Conflict("gap", claims, context, self._scenario(names, *query)))
         return out
 
     def smt2(self, claims: tuple[str, ...], context: str = "") -> str:

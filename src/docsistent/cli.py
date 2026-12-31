@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
+import tempfile
 import time
 import traceback
 from pathlib import Path
@@ -10,18 +12,54 @@ from pathlib import Path
 from . import __version__
 from .baseline import Baseline, BaselineError
 from .config import ConfigError, options
-from .document import Doc
+from .document import Doc, chunk
+from .formats import SUFFIXES
 from .links import check_links, check_urls
 from .llm import BACKENDS, DEFAULT_MODEL, LLM, SECOND_READER, LLMError, Unavailable, reading_size
 from .load import LoadError, load
 from .pipeline import READ_CHARS, Checker, Result, TooLarge, chars
-from .report import FORMATS
+from .report import FORMATS, is_report
 from .safe import clean
 
-CACHE = Path(".docsistent/cache")
+OLD_CACHE = Path(".docsistent/cache")
+
+OVERWRITE = "docsistent: error: --output would overwrite a document; choose another name or delete it first"
 
 EPILOG = """Exit codes: 0 nothing at or above --fail-on, 1 findings, 2 could not run or incomplete.
 Document text is sent to the chosen backend. Without --backend that is Claude, never another provider."""
+
+
+def user_cache() -> Path | None:
+    """Not in the current folder: a downloaded repository could bring answers that hide its mistakes.
+
+    None if the user has no folder, as in some containers.
+    """
+    variable, usual = {"win32": ("LOCALAPPDATA", "AppData/Local"), "darwin": ("", "Library/Caches")}.get(
+        sys.platform, ("XDG_CACHE_HOME", ".cache")
+    )
+    base = os.environ.get(variable, "")
+    if Path(base).is_absolute():
+        return Path(base) / "docsistent"
+    try:
+        return Path.home() / usual / "docsistent"
+    except RuntimeError:
+        return None
+
+
+def _cache(a: argparse.Namespace) -> Path | None:
+    """Where answers are saved, once it is sure that they can be: they are paid for."""
+    if a.no_cache:
+        return None
+    folder = a.cache_dir or user_cache()
+    try:
+        if folder is None:
+            raise OSError("there is no user folder")
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)  # answers quote the documents
+        with tempfile.TemporaryFile(dir=folder):
+            pass
+    except OSError as e:
+        raise LLMError(f"cannot save answers: {e}. Choose a folder with --cache-dir, or use --no-cache") from e
+    return folder
 
 
 def parser() -> argparse.ArgumentParser:
@@ -78,6 +116,13 @@ def parser() -> argparse.ArgumentParser:
         metavar="N",
         help="refuse to start if reading needs more large calls than this (default 10)",
     )
+    p.add_argument(
+        "--max-calls",
+        type=int,
+        metavar="N",
+        help="stop after this many model calls of any size, not counting cached answers (default: no limit); "
+        "the same command then continues where it stopped",
+    )
     p.add_argument("--format", choices=list(FORMATS), default="text")
     p.add_argument("-o", "--output", type=Path, help="write the report here instead of the terminal")
     p.add_argument("--smt-dir", type=Path, help="save an SMT-LIB file per solver finding, to replay in any solver")
@@ -119,7 +164,13 @@ def parser() -> argparse.ArgumentParser:
         f"(default {SECOND_READER} with the default Claude model, otherwise none)",
     )
     p.add_argument("--workers", type=int, default=6)
-    p.add_argument("--no-cache", action="store_true", help="ignore answers saved in .docsistent/cache")
+    p.add_argument("--no-cache", action="store_true", help="neither use nor save answers")
+    p.add_argument(
+        "--cache-dir",
+        type=Path,
+        metavar="DIR",
+        help=f"where answers are saved and looked up (default {str(user_cache()).replace('%', '%%')})",
+    )
     p.add_argument("-v", "--verbose", action="store_true", help="show the logic and the dismissed suspicions")
     return p
 
@@ -165,7 +216,9 @@ def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
         return "\n".join([*out, "", "Checking links makes no model calls."])
     passes = max(1, a.passes)
     size, readers = _reading(a)
-    batches = Checker(None, batch_chars=size, compare=a.compare, log=log).batches(docs)
+    checker = Checker(None, batch_chars=size, compare=a.compare, log=log)
+    docs = checker.prepared(docs)
+    batches = checker.batches(docs)
     times = passes * len(readers)
     calls, sent = len(batches) * times, sum(chars(c) for b in batches for c in b) * times
     out += ["", f"Reading: {calls} large call{'s' * (calls != 1)}, {sent:,} characters in total."]
@@ -180,7 +233,13 @@ def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
         )
     out.append(
         "Judging and proving add smaller calls for every suspicion"
-        + (", and deep mode many more for every claim." if a.mode == "deep" else ".")
+        + (
+            f". Deep mode adds {sum(len(chunk(d)) for d in docs):,} to extract the claims, and then more to group and "
+            "translate them, which depends on how many there are."
+            if a.mode == "deep"
+            else "."
+        )
+        + (f" All together stop at {a.max_calls:,}." if a.max_calls is not None else " Limit them with --max-calls.")
     )
     claude = a.backend in ("auto", "api", "cli") and a.model in (None, DEFAULT_MODEL)
     if claude and readers == (None, SECOND_READER) and a.mode == "standard":
@@ -194,6 +253,20 @@ def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
     return "\n".join([*out, "Answers that are already cached cost nothing."])
 
 
+def _overwrites(output: Path, docs: list[Doc], sources: list[str]) -> bool:
+    """Whether a document would be lost, also one that was left out or could not be read. Earlier reports may go."""
+    if not output.is_file():
+        return False
+    folders = [Path(s).resolve() for s in sources if "://" not in s and Path(s).is_dir()]
+    if not (
+        any(d.path and d.path.resolve() == output for d in docs)
+        or (output.suffix.lower() in SUFFIXES and any(output.is_relative_to(x) for x in folders))
+    ):
+        return False
+    content = output.read_bytes()
+    return bool(content.strip()) and not is_report(content.decode("utf-8", "replace").replace("\r\n", "\n"))
+
+
 def _run(a: argparse.Namespace) -> int:
     fail_on = a.fail_on or ("gap" if a.mode == "links" else "contradiction")
 
@@ -203,7 +276,16 @@ def _run(a: argparse.Namespace) -> int:
     start = time.time()
     output = a.output.resolve() if a.output else None
     if output and any(Path(s).resolve() == output for s in a.sources if "://" not in s and Path(s).is_file()):
-        print("docsistent: error: --output would overwrite a document that is being checked", file=sys.stderr)
+        print(OVERWRITE, file=sys.stderr)
+        return 2
+    missing: list[str] = []
+    try:
+        docs = load(a.sources, max(1, a.crawl), missing, log, a.exclude, a.gitignore)
+        if output and _overwrites(output, docs, a.sources):
+            print(OVERWRITE, file=sys.stderr)
+            return 2
+    except (LoadError, OSError) as e:
+        print(clean(f"docsistent: error: {e}"), file=sys.stderr)
         return 2
     baseline = None
     if a.baseline:
@@ -226,9 +308,7 @@ def _run(a: argparse.Namespace) -> int:
     except OSError as e:
         print(f"docsistent: error: cannot write the output: {e}", file=sys.stderr)
         return 2
-    missing: list[str] = []
     try:
-        docs = load(a.sources, max(1, a.crawl), missing, log, a.exclude, a.gitignore)
         docs = [d for d in docs if not (output and d.path and d.path.resolve() == output)]  # an earlier report
         if not docs:
             raise LoadError("there is nothing to check except the report itself")
@@ -244,7 +324,10 @@ def _run(a: argparse.Namespace) -> int:
             res = Result(docs, links=check_links(docs), links_only=True)
         else:
             size, readers = _reading(a)
-            llm = LLM(a.backend, a.model, None if a.no_cache else CACHE, a.base_url)
+            cache = _cache(a)
+            if cache and not a.cache_dir and OLD_CACHE.is_dir():
+                log(f"the answers in {OLD_CACHE} are not used; if they are your own, add --cache-dir {OLD_CACHE}")
+            llm = LLM(a.backend, a.model, cache, a.base_url, a.max_calls)
             res = Checker(
                 llm, a.mode, max(1, a.passes), max(1, a.workers), a.max_batches, log, size, readers, a.compare
             ).run(docs)
