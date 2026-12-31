@@ -101,8 +101,13 @@ def only_pictures(body: bytes, kind: str) -> dict:
 
         return {"pictures": pictures.slides(body, presentation.slides(body))}
     import anydoc
+    import wordshapes
 
-    return {"pictures": pictures.word(anydoc.to_document(body, kind), pictures.crops(body))}
+    marked, drawn = wordshapes.diagrams(body)
+    out = pictures.word(anydoc.to_document(marked, kind), pictures.crops(body), drawn or [])
+    if drawn is None:
+        out.append(pictures.found(0, "diagrams made of shapes", b"", why_not="their places in the file cannot be read"))
+    return {"pictures": out}
 
 
 if __name__ == "__main__":

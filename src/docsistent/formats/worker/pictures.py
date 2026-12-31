@@ -380,9 +380,13 @@ def crops(body: bytes) -> dict[str, list]:
     return out
 
 
-def word(document, shown: dict[str, list]) -> list[dict]:
-    """The images of a Word or OpenDocument text, with the paragraphs around them."""
-    out, texts, section = [], [], 0
+def word(document, shown: dict[str, list], drawn=()) -> list[dict]:
+    """The images and diagrams of a Word text, with the paragraphs around them. In the document, the diagrams `drawn`
+    are marks with their number."""
+    from archive import MARK
+
+    mark = re.compile(f"{MARK}([0-9]{{1,6}});")
+    out, texts, section, diagrams = [], [], 0, []
 
     def plain(content):
         return "".join((x.text or "") + plain(x.content or []) for x in content)
@@ -397,9 +401,12 @@ def word(document, shown: dict[str, list]) -> list[dict]:
         nonlocal section
         for block in blocks:
             content = block.content or []
-            said = plain(content).strip()
+            said = plain(content)
+            here = [drawn[int(n)] for n in mark.findall(said) if int(n) < len(drawn)]
+            said = mark.sub("", said).strip()
             if block.kind == "heading" and top and said:
                 section += 1
+            diagrams.extend((section, x, len(texts) + bool(said)) for x in here)
             for x in images(content):
                 out.append((section, document.assets[x.source.asset_id], x.alt, len(texts)))
             if said:
@@ -415,14 +422,26 @@ def word(document, shown: dict[str, list]) -> list[dict]:
     names = [asset.origin_part.rsplit("/", 1)[-1] for _, asset, _, _ in out]
     # Only their order tells which use of an image is which, so the number has to agree.
     shown = {name: list(x) for name, x in shown.items() if len(x) == names.count(name)}
-    pictures = []
-    for part, asset, alt, at in out:
+
+    def near(at):
         before, after = texts[max(at - 2, 0) : at], texts[at : at + 3]
         caption = next((x for x in [*after[:1], *before[-1:]] if CAPTION.match(x)), "")
-        around = [x for x in before + after if x != caption]
+        return caption, [x for x in before + after if x != caption]
+
+    pictures = []
+    for part, asset, alt, at in out:
+        caption, around = near(at)
         name = asset.origin_part.rsplit("/", 1)[-1]
         visible = shown[name].pop(0) if shown.get(name) else None
         pictures.append(found(part, name, asset.data, None, caption, around, alt, visible=visible))
+    for n, (part, x, at) in enumerate(diagrams, 1):
+        caption, around = near(at)
+        if x.statements:
+            pictures.append(found(part, f"diagram {n}", b"", None, caption, around, x.alt, statements=x.statements))
+        if x.unclear:
+            name = f"{x.unclear} line{'s' * (x.unclear > 1)} of diagram {n}"
+            why = "it is not clear what they connect" if x.unclear > 1 else "it is not clear what it connects"
+            pictures.append(found(part, name, b"", why_not=why))
     return pictures
 
 
@@ -496,17 +515,20 @@ def connections(slide) -> list[str]:
         first, last = (names.get(x.get("id")) if x is not None else None for x in ends)
         if not first or not last:
             continue
-        # Its style can also give a line arrowheads, so one without them here is not said to have none.
-        tips = [line.find(f"{P}spPr/{A}ln/{A}{x}") for x in ("headEnd", "tailEnd")]
-        at_first, at_last = (x is not None and x.get("type", "none") != "none" for x in tips)
-        if at_first and at_last:
-            out.append(f'An arrow in both directions connects "{first}" and "{last}".')
-        elif at_first or at_last:
-            a, b = (first, last) if at_last else (last, first)
-            out.append(f'An arrow goes from "{a}" to "{b}".')
-        else:
-            out.append(f'A line connects "{first}" and "{last}".')
+        out.append(sentence(line.find(f"{P}spPr/{A}ln"), first, last))
     return list(dict.fromkeys(out))
+
+
+def sentence(line, first: str, last: str) -> str:
+    """What a line says. Its style can also give it arrowheads, so one without them here is not said to have none."""
+    tips = [line.find(f"{A}{x}") if line is not None else None for x in ("headEnd", "tailEnd")]
+    at_first, at_last = (x is not None and x.get("type", "none") != "none" for x in tips)
+    if at_first and at_last:
+        return f'An arrow in both directions connects "{first}" and "{last}".'
+    if at_first or at_last:
+        a, b = (first, last) if at_last else (last, first)
+        return f'An arrow goes from "{a}" to "{b}".'
+    return f'A line connects "{first}" and "{last}".'
 
 
 def placed(shape, wide: int, high: int) -> tuple | None:

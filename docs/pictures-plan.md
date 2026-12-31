@@ -45,6 +45,8 @@ It is off by default (`--images`), as it costs money. `--dry-run` shows how many
 
 1. Done: PDF, DOCX, PPTX with Claude, connectors in PPTX, and two benchmarks with false alarms counted: made for the test
    (`bench/pictures.py`) and with real pictures (`bench/pictures_real.py`).
-2. Diagrams made of shapes in DOCX (as in PPTX, without AI), EMF and WMF files.
+2. Done: diagrams made of shapes in DOCX, without AI. Word seldom stores what a line is attached to (in none of the
+   2,149 test files of LibreOffice), so what the ends of a line touch is computed. Unclear lines are listed, not guessed.
+   Still to do: lines that branch, as in organisation charts, and EMF and WMF files.
 3. Markdown, HTML and LaTeX (files beside the document), and SVG (labels are text, so partly without AI).
 4. Other providers.

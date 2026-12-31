@@ -320,6 +320,153 @@ def test_what_the_lines_of_a_slide_connect_is_known_without_a_model():
     assert X.distinct([X.Picture("a", 1, "d", b"", statements=x["statements"], certain=True)]) == []
 
 
+WORD = 'xmlns:{0}="http://schemas.microsoft.com/office/word/2010/wordprocessing{1}"'
+WORD = " ".join(WORD.format(*x) for x in (("wps", "Shape"), ("wpg", "Group"), ("wpc", "Canvas")))
+MC = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+TIP = '<a:tailEnd type="triangle"/>'
+MM = 36000
+
+
+def frame(tag, x, y, wide, high, turned="", more=""):
+    places = f'<a:off x="{x * MM}" y="{y * MM}"/><a:ext cx="{wide * MM}" cy="{high * MM}"/>{more}'
+    return f"<{tag}><a:xfrm {turned}>{places}</a:xfrm>"
+
+
+def box(said, x, y, wide=20, high=10, number=0, turned=""):
+    inner = f"<wps:txbx><w:txbxContent>{p(said)}</w:txbxContent></wps:txbx>" if said else ""
+    geometry = '<a:prstGeom prst="rect"/></wps:spPr>'
+    about = f'<wps:cNvPr id="{number}" name="x"/>' if number else ""
+    return f"<wps:wsp>{about}<wps:cNvSpPr/>{frame('wps:spPr', x, y, wide, high, turned)}{geometry}{inner}</wps:wsp>"
+
+
+def line(x, y, wide, high, tip=TIP, turned="", ends="", kind="straightConnector1"):
+    geometry = f'<a:prstGeom prst="{kind}"/><a:ln>{tip}</a:ln></wps:spPr>'
+    return (
+        f"<wps:wsp><wps:cNvCnPr>{ends}</wps:cNvCnPr>{frame('wps:spPr', x, y, wide, high, turned)}{geometry}</wps:wsp>"
+    )
+
+
+def group(where, inside, *shapes, turned=""):
+    """`where` it is, and the place that its shapes are counted in."""
+    x, y, wide, high = inside
+    more = f'<a:chOff x="{x * MM}" y="{y * MM}"/><a:chExt cx="{wide * MM}" cy="{high * MM}"/>'
+    return f"<wpg:wgp>{frame('wpg:grpSpPr', *where, turned, more)}</wpg:grpSpPr>{''.join(shapes)}</wpg:wgp>"
+
+
+def drawn(content, place=None, number=1, origin="paragraph"):
+    """As Word stores a drawing, with the same again for old versions."""
+    tag = "anchor" if place else "inline"
+    where = ""
+    if place:
+        h, v = (f"<wp:posOffset>{n * MM}</wp:posOffset>" for n in place)
+        where = f'<wp:positionH relativeFrom="column">{h}</wp:positionH>'
+        where += f'<wp:positionV relativeFrom="{origin}">{v}</wp:positionV>'
+    return (
+        f'<w:r><mc:AlternateContent {MC} {WORD}><mc:Choice Requires="wps"><w:drawing><wp:{tag}>{where}'
+        f'<wp:docPr id="{number}" name="x" descr=""/><a:graphic><a:graphicData uri="u">{content}</a:graphicData>'
+        f"</a:graphic></wp:{tag}></w:drawing></mc:Choice><mc:Fallback><w:t>old</w:t></mc:Fallback></mc:AlternateContent></w:r>"
+    )
+
+
+def canvas(*shapes):
+    return "<w:p>" + drawn(f"<wpc:wpc>{''.join(shapes)}</wpc:wpc>") + "</w:p>"
+
+
+def in_word(*body):
+    return format_of("a.docx").pictures(docx(*body))
+
+
+def said(*body):
+    return [y for x in in_word(*body) for y in x.get("statements", [x["name"]])]
+
+
+WEB, ORDERS = box("Web", 0, 0), box("Orders", 50, 0)
+WEB_TO_ORDERS = ['An arrow goes from "Web" to "Orders".']
+
+
+def test_what_the_lines_between_word_shapes_connect_is_known_without_a_model():
+    head = p("Setup", 0)
+    (x,) = in_word(head, p("Before."), canvas(WEB, ORDERS, line(20, 5, 30, 0)), p("Figure 1: Services"), p("After."))
+    assert x["statements"] == WEB_TO_ORDERS and (x["part"], x["caption"]) == (1, "Figure 1: Services")
+    assert "Web" in x["around"] and "After." in x["around"]
+    assert said(canvas(WEB, ORDERS, line(20, 5, 30, 0, tip=""))) == ['A line connects "Web" and "Orders".']
+
+
+@pytest.mark.parametrize(
+    "arrow",
+    [
+        line(20, 5, 30, 0, '<a:headEnd type="triangle"/>', 'flipH="1"'),  # drawn from right to left
+        line(20, 5, 30, 0, '<a:headEnd type="triangle"/>', 'rot="10800000"'),
+        line(35, -10, 0, 30, turned='rot="16200000"'),  # upright, and turned to the left: from its top on the left
+        line(21, 5, 28, 0),  # drawn by hand
+        line(20, 2, 30, 5),  # not level
+        line(90, 90, 1, 1, ends='<a:stCxn id="7" idx="0"/><a:endCxn id="8" idx="0"/>'),  # Word says so
+    ],
+)
+def test_turned_and_attached_lines(arrow):
+    assert said(canvas(box("Web", 0, 0, number=7), box("Orders", 50, 0, number=8), arrow)) == WEB_TO_ORDERS
+
+
+def test_groups_move_scale_and_mirror_their_shapes():
+    inner = group((0, 0, 10, 10), (0, 0, 100, 100), WEB, line(20, 5, 30, 0))  # ten times smaller
+    assert said(canvas(inner, box("Orders", 5, 0, 2, 1))) == WEB_TO_ORDERS
+    mirrored = group((0, 0, 100, 10), (0, 0, 100, 10), WEB, line(20, 5, 30, 0), turned='flipH="1"')
+    assert said(canvas(mirrored, box("Orders", 30, 0))) == WEB_TO_ORDERS
+
+
+def test_shapes_beside_each_other_in_the_text():
+    def paragraph(origin="paragraph"):
+        parts = [(box("Web", 0, 0), (10, 5)), (box("Orders", 0, 0), (60, 5)), (line(0, 0, 30, 0), (30, 10))]
+        return [drawn(x, place, n, origin if n == 3 else "paragraph") for n, (x, place) in enumerate(parts, 1)]
+
+    assert said("<w:p>" + "".join(paragraph()) + "</w:p>") == WEB_TO_ORDERS
+    assert said("<w:p>" + "".join(paragraph("page")) + "</w:p>") == ["1 line of diagram 1"]  # unknown distance
+
+
+def test_lines_that_are_not_clear_are_listed_and_not_guessed():
+    (x,) = in_word(canvas(WEB, ORDERS, line(20, 5, 20, 0)))  # ends 10 mm before the other
+    assert (x["name"], x["why_not"], x.get("statements")) == (
+        "1 line of diagram 1",
+        "it is not clear what it connects",
+        None,
+    )
+    both = box("Data", 50, 10)
+    assert said(canvas(WEB, ORDERS, both, line(20, 10, 30, 0))) == ["1 line of diagram 1"]  # where two shapes meet
+    branch = [line(0, 11, 70, 0, ""), line(60, 11, 0, 19)]  # from a line close to both, not from one of them
+    assert said(canvas(WEB, ORDERS, box("Data", 50, 30), *branch)) == ["2 lines of diagram 1"]
+    assert said(canvas(WEB, ORDERS, line(0, 11, 70, 0))) == ["1 line of diagram 1"]  # it runs along both
+    around = box("Shop", -10, -10, 90, 40)  # a background
+    assert said(canvas(around, WEB, ORDERS, line(20, 5, 20, 0))) == ["1 line of diagram 1"]
+    assert said(canvas(WEB, line(0, 12, 20, 0))) == []  # a rule under one text is no diagram
+
+
+def test_the_label_can_be_a_text_box_in_an_empty_shape():
+    empty = box("", 48, -2, 30, 20)
+    assert said(canvas(WEB, empty, ORDERS, line(20, 5, 28, 0))) == WEB_TO_ORDERS
+
+
+def test_unusual_word_files():
+    arrow = line(20, 5, 30, 0)
+    assert said(canvas(WEB, ORDERS, arrow.replace(f'x="{20 * MM}"', 'x="?"'))) == ["diagrams made of shapes"]
+    assert said(p("\U0010fffd7;"), canvas(WEB, ORDERS, arrow)) == WEB_TO_ORDERS  # our own mark
+    # Places in a text box are not counted from the same point as those beside it.
+    parts = [drawn(box("Web", 0, 0), (0, 0)), drawn(line(0, 0, 30, 0), (20, 5))]
+    host = box("Note", 0, 0).replace("</w:t></w:r>", "</w:t></w:r>" + drawn(box("Orders", 0, 0), (50, 0)))
+    assert said("<w:p>" + "".join(parts) + drawn(host, (0, 90)) + "</w:p>") == ["1 line of diagram 1"]
+
+
+def test_a_diagram_in_a_word_file_reaches_the_check(tmp_path):
+    (tmp_path / "a.docx").write_bytes(
+        docx(p("Orders sends to Web."), canvas(WEB, ORDERS, line(20, 5, 30, 0)), p("End."))
+    )
+    (doc,) = load([str(tmp_path / "a.docx")])
+    (found,), _ = X.find([doc])
+    assert found.certain and X.distinct([found]) == []
+    new, origin = X.placed(doc, [found])
+    assert [new.lines[n - 1] for n in origin] == [f'[In the picture "diagram 1"] {WEB_TO_ORDERS[0]}']
+    assert "\U0010fffd" not in new.text
+
+
 def test_a_cropped_image_is_described_as_such():
     eyes = Eyes()
     X.read(eyes, pic(visible=[0.25, 0, 1, 0.9]))

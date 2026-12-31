@@ -188,6 +188,9 @@ docsistent manuals/ --images
 3. Before a contradiction with a picture is reported, a second model looks at the picture again, without being told what is suspected.
    The report says whether it agreed, or whether you should check the picture yourself. If the picture turns out to agree with the text, nothing is reported.
 
+Diagrams made of shapes in Word and PowerPoint need no model: which boxes an arrow connects is taken from the file.
+Word mostly stores only positions, so an arrow counts if its ends clearly touch two shapes. Other lines, such as the branches of an organisation chart, are listed as "not checked".
+
 Each picture costs one small call, in our tests $0.02 to $0.03 at list price with the second look. More than 50 are refused until you accept them with `--max-images N`.
 What was left out or could not be read stays listed as "not checked".
 
@@ -523,7 +526,7 @@ It also found mistakes in the original texts, for example:
 <details>
 <summary><b>Smaller limits</b></summary>
 
-- With `--images`, these are not found: diagrams made of Word shapes (only their texts are read), in PowerPoint lines that are not attached to shapes, images that PowerPoint takes from the layout,
+- With `--images`, these are not found: old Word diagrams (.docx files in the format of Word 2007) and SmartArt, of which at most the texts are read, in PowerPoint lines that are not attached to shapes, images that PowerPoint takes from the layout,
   and in PDF files drawings that are very small or look like a table. EMF and WMF images are listed, but cannot be read.
 - An accepted finding between two pictures hides later findings between the same two, as a model words what it sees differently each time.
 - Without `--images`, drawings in a PDF that are not image files are not listed as skipped.
