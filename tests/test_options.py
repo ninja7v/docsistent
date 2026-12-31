@@ -315,3 +315,9 @@ def test_a_dry_run_does_not_promise_a_cost_limit_that_the_check_refuses(run, mon
     assert run(Fake(), "--dry-run", "--backend", "ollama", "--model", "m", "--max-cost", "1")[0] == 2
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
     assert run(Fake(), "--dry-run", "--max-cost", "1")[0] == 2
+
+
+def test_images_need_a_backend_that_can_see(run, capsys):
+    assert run(Fake(), "--images", "--backend", "ollama", "--model", "m")[0] == 2
+    assert "Pictures: 0 small calls" in run(Fake(), "--images", "--dry-run")[1]
+    assert run(Fake(), "--images")[0] == 1  # nothing to read here, and the rest is checked as usual

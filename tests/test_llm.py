@@ -218,3 +218,27 @@ def test_a_cost_limit_that_cannot_work_is_refused():
     for backend in ("api", "openai", "ollama", "codex"):
         with pytest.raises(LLMError, match="use --max-calls"):
             LLM(backend, "m", max_cost=1)
+
+
+def test_pictures_are_sent_to_claude_code_as_a_stream(claude, tmp_path):
+    last = json.dumps({"structured_output": {"x": "ok"}, "total_cost_usd": 0.5})
+    seen = claude('{"type": "system"}\n' + last + "\n")
+    llm = LLM("cli", cache=tmp_path)
+    image = b"\x89PNG..."
+    assert llm.ask("sys", "a@b", SCHEMA, images=[image]) == {"x": "ok"} and llm.cost == 0.5
+    ((cmd, stdin),) = seen
+    assert cmd[cmd.index("--tools") + 1] == "" and cmd[cmd.index("--input-format") + 1] == "stream-json"
+    assert cmd.count("--output-format") == 1 and cmd[cmd.index("--output-format") + 1] == "stream-json"
+    picture, text = json.loads(stdin)["message"]["content"]
+    assert picture["source"] == {"type": "base64", "media_type": "image/png", "data": "iVBORy4uLg=="}
+    assert text["text"] == "a\uff20b"  # no file can be named
+    llm.ask("sys", "a@b", SCHEMA, images=[image])
+    assert len(seen) == 1
+    llm.ask("sys", "a@b", SCHEMA, images=[b"GIF89a"])  # another picture is another question
+    assert len(seen) == 2
+
+
+def test_pictures_are_refused_by_backends_that_cannot_send_them(tmp_path):
+    llm = LLM("ollama", "m")
+    with pytest.raises(LLMError, match="pictures cannot be sent"):
+        llm.ask("s", "p", SCHEMA, images=[b"x"])

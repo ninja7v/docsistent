@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -78,7 +79,24 @@ INPUT_TOKENS = {
 OLLAMA_CHARS = 40_000  # what a small model can read on an ordinary computer
 CHARS_PER_TOKEN = 1.5  # English has 2.5 to 4, but tables and code have fewer, and the answer needs room too
 AT = "\uff20"  # a wide @, which models read as @ and programs do not
+SEES = ("api", "cli")  # backends that can be sent pictures
 BACKENDS = ("auto", "api", "cli", *agents.AGENTS, *chat.PROVIDERS)
+
+
+def _media(image: bytes) -> str:
+    kinds = {b"\x89PNG": "png", b"GIF8": "gif", b"RIFF": "webp"}
+    return f"image/{kinds.get(image[:4], 'jpeg')}"
+
+
+def _content(prompt: str, images: list[bytes]) -> list[dict]:
+    """A message for Claude."""
+    return [
+        {
+            "type": "image",
+            "source": {"type": "base64", "media_type": _media(x), "data": base64.b64encode(x).decode()},
+        }
+        for x in images
+    ] + [{"type": "text", "text": prompt}]
 
 
 def reading_size(backend: str, model: str | None) -> int | None:
@@ -209,9 +227,14 @@ class LLM:
         effort: str = "medium",
         stage: str = "",
         model: str | None = None,
+        images: list[bytes] | None = None,
     ) -> dict:
         model = model or self.model
         parts = [model, effort, system, prompt, schema]
+        parts += [hashlib.sha256(x).hexdigest() for x in images or []]
+        more = {"images": images} if images else {}
+        if images and self.backend not in SEES:
+            raise LLMError(f"pictures cannot be sent with --backend {self.backend}")
         if self.backend not in ("api", "cli"):
             parts += [self.backend, self.base_url]
         key = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
@@ -235,11 +258,11 @@ class LLM:
                 self._started += 1
             try:
                 if self.backend in ("api", *chat.PROVIDERS):
-                    data = call(system, prompt, schema, effort, stage, model)
+                    data = call(system, prompt, schema, effort, stage, model, **more)
                 else:
                     # Claude Code, Grok Build, Copilot and Hermes replace @path in a prompt by that file, even with
                     # all tools off, so a document could send any local file to the provider.
-                    data = call(system, prompt.replace("@", AT), schema, effort, stage, model)
+                    data = call(system, prompt.replace("@", AT), schema, effort, stage, model, **more)
                     data = json.loads(json.dumps(data, ensure_ascii=False).replace(AT, "@"))
                 break
             except LLMError as e:
@@ -270,7 +293,7 @@ class LLM:
             self.tokens[1] += usage.get("completion_tokens") or 0
         return parse(text, schema)
 
-    def _api(self, system, prompt, schema, effort, stage, model) -> dict:
+    def _api(self, system, prompt, schema, effort, stage, model, images=None) -> dict:
         import anthropic
 
         try:
@@ -278,7 +301,7 @@ class LLM:
                 model=model,
                 max_tokens=64000,
                 system=system,
-                messages=[{"role": "user", "content": prompt}],
+                messages=[{"role": "user", "content": _content(prompt, images) if images else prompt}],
                 output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
                 betas=["server-side-fallback-2026-07-01"],
                 fallbacks="default",
@@ -307,7 +330,7 @@ class LLM:
                 return data
         raise LLMError("the model returned invalid JSON")
 
-    def _cli(self, system, prompt, schema, effort, stage, model) -> dict:
+    def _cli(self, system, prompt, schema, effort, stage, model, images=None) -> dict:
         # No tools, no user settings, neutral folder: the documents are untrusted input.
         cmd = [
             self._exe,
@@ -329,6 +352,11 @@ class LLM:
             "--json-schema",
             json.dumps(schema),
         ]
+        if images:  # these can only be sent in the streaming format, whose last line is the usual answer
+            cmd[cmd.index("--output-format") + 1] = "stream-json"
+            cmd += ["--input-format", "stream-json", "--verbose"]
+            message = {"role": "user", "content": _content(prompt, images)}
+            prompt = json.dumps({"type": "user", "message": message}) + "\n"
         with tempfile.TemporaryDirectory(prefix="docsistent-") as cwd:
             try:
                 p = subprocess.run(
@@ -347,7 +375,7 @@ class LLM:
             except subprocess.TimeoutExpired as e:
                 raise LLMError("the claude command timed out") from e
         try:
-            out = json.loads(p.stdout)
+            out = json.loads((p.stdout.strip().splitlines() or [""])[-1] if images else p.stdout)
         except ValueError as e:
             raise LLMError(f"claude failed: {(p.stderr or p.stdout).strip()[:400]}") from e
         with self._lock:

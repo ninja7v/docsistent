@@ -15,9 +15,11 @@ ALLOWED = (
     "fail-on",
     "format",
     "gitignore",
+    "images",
     "max-batches",
     "max-calls",
     "max-cost",
+    "max-images",
     "mode",
     "model",
     "passes",
@@ -27,6 +29,9 @@ ALLOWED = (
 # The file can come with somebody else's repository, so it must not decide who receives the documents
 # and the API key, which files are written, nor which saved answers are believed.
 REFUSED = ("backend", "base-url", "cache-dir", "output", "smt-dir")
+
+
+SWITCHES = ("check-urls", "gitignore", "images")
 
 
 class ConfigError(Exception):
@@ -51,7 +56,7 @@ def options(path: Path = Path("pyproject.toml")) -> list[str]:
             raise ConfigError(f"{key!r} is not accepted in {path}, only on the command line")
         if key not in ALLOWED:
             raise ConfigError(f"unknown option {key!r} in {path}; possible are {', '.join(ALLOWED)}")
-        if isinstance(value, bool) != (key in ("check-urls", "gitignore")):
+        if isinstance(value, bool) != (key in SWITCHES):
             raise ConfigError(f"wrong kind of value for {key!r} in {path}")
         if isinstance(value, bool):
             out.append(f"--{key}" if value else f"--no-{key}")

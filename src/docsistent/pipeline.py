@@ -12,9 +12,10 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 
+from . import pictures
 from . import prompts as P
 from .document import LONG_LINE, Chunk, Doc, chunk, locate, nearest, width, wrapped
-from .excerpt import excerpt
+from .excerpt import excerpt, folded
 from .links import BrokenLink, check_links
 from .llm import LLMError, Unavailable
 from .logic import Conflict, Rule, RuleError, Theory, Var
@@ -50,6 +51,8 @@ class Evidence:
     rules: list[str] = field(default_factory=list)
     proved: bool = False  # part of the conflict the solver confirmed
     excerpt: list[str] = field(default_factory=list)  # the quote marked in its lines, for the reports for people
+    picture: str = ""  # the caption or name of the picture that says it, and where that is
+    image: str = ""  # recognises that picture, for the baseline
 
 
 @dataclass
@@ -68,6 +71,8 @@ class Finding:
     title: str = ""
     explanation: str = ""
     suggestion: str = ""
+    # For findings about a picture, after a second look at it: "confirmed", or "potential" if that did not settle it.
+    seen: str = ""
 
 
 @dataclass
@@ -83,6 +88,7 @@ class Result:
     accepted: list[Finding] = field(default_factory=list)  # by the baseline
     accepted_links: list[BrokenLink] = field(default_factory=list)
     images: list[tuple[str, int, str]] = field(default_factory=list)  # (document, line, target), not read
+    pictures: list[pictures.Picture] = field(default_factory=list)  # read and compared
 
     def doc(self, name: str) -> Doc:
         return next((d for d in self.docs if d.name == name), None) or Doc(name, [])
@@ -103,11 +109,13 @@ class Checker:
         batch_chars: int | None = None,
         readers: tuple[str | None, ...] = (None,),
         compare: str = "auto",
+        max_images: int = 0,
     ):
         self.llm, self.mode, self.passes, self.workers = llm, mode, passes, workers
         self.max_batches, self.log, self.batch_chars = max_batches, log, batch_chars or READ_CHARS
         self.readers = readers  # models; None is the one that does everything else
-        self.compare = compare
+        self.compare, self.max_images = compare, max_images
+        self.origin: dict[str, dict[int, pictures.Picture]] = {}  # by document and line, for lines read from pictures
 
     def _map(self, fn, items, what: str, result: Result, required: bool = True, failed: list | None = None) -> list:
         """Run fn over items in parallel. A failed item is reported, never silently dropped.
@@ -152,6 +160,8 @@ class Checker:
             images=[(d.name, d.source_line(n), target) for d in docs for n, target in d.images()],
         )
         docs = self.prepared(docs)
+        if self.max_images:
+            docs = self.with_pictures(docs, res)
         self.by_name = {d.name: d for d in docs}
         candidates = self.read(docs, res)
         self.log(f"{len(candidates)} suspicions from reading")
@@ -170,6 +180,7 @@ class Checker:
             if f.proved and f.kind == "gap" and f.verdict != "gap":
                 f.proved = False  # a boundary gap says nothing about a contradiction
                 f.evidence = [replace(e, proved=False) for e in f.evidence]
+        self.look_again(judged, res)
         self.prove([f for f in judged if f.verdict != "fine" and not f.proved], res)
         judged = self.deduplicate(judged, res)
         judged.sort(
@@ -185,11 +196,88 @@ class Checker:
         res.dismissed = [f for f in judged if f.verdict == "fine"]
         return res
 
+    # --- pictures --------------------------------------------------------
+
+    def with_pictures(self, docs: list[Doc], res: Result) -> list[Doc]:
+        """The documents with what their pictures state. Every picture that is not compared stays listed, with why."""
+        found, able = pictures.find(docs)
+        jobs = pictures.distinct(found)
+        self.log(f"{len(found)} pictures in {len(able)} documents, {len(jobs)} to read")
+        if len(jobs) > self.max_images:
+            raise TooLarge(
+                f"there are {len(jobs)} different pictures to read (limit {self.max_images}). "
+                f"Accept that with --max-images {len(jobs)}, or leave --images out"
+            )
+        self._limited(self.batches(docs))  # find out before paying for the pictures
+        answers = self._map(lambda p: (p.key, pictures.read(self.llm, p)), jobs, "picture", res, required=False)
+        read = dict(answers)
+        for p in found:
+            if not p.why_not and not p.certain:
+                p.statements, p.why_not = read.get(p.key, ([], "the call failed"))
+        res.pictures = [p for p in found if p.statements]
+        told = {p.doc for p in found} | set(able)
+        res.images = [x for x in res.images if x[0] not in told]
+        res.images += pictures.left_out(found)
+        out = []
+        for d in docs:
+            new, self.origin[d.name] = pictures.placed(d, [p for p in res.pictures if p.doc == d.name])
+            out.append(new if self.origin[d.name] else d)
+        return out
+
+    def _rules(self, system: str) -> str:
+        return system + P.WITH_PICTURES if any(self.origin.values()) else system
+
+    def _picture(self, e: Evidence) -> pictures.Picture | None:
+        lines = self.origin.get(e.doc, {})
+        return next((lines[n] for n in range(e.line, e.end + 1) if n in lines), None)
+
+    def look_again(self, judged: list[Finding], res: Result) -> None:
+        """A picture can be misread, so another model looks at it before a finding is based on it."""
+        about = [
+            f
+            for f in judged
+            if f.verdict != "fine" and any((p := self._picture(e)) and not p.certain for e in f.evidence)
+        ]
+
+        def one(f):
+            statements = [" ".join(self._statement(e).split()) for e in f.evidence]
+            shown = {}
+            for n, e in enumerate(f.evidence, 1):
+                if p := self._picture(e):
+                    shown.setdefault(p.identity, (p, set()))[1].add(n)
+            texts = {n for n, e in enumerate(f.evidence, 1) if not self._picture(e)}
+            return f, [
+                "confirmed" if p.certain else pictures.look_again(self.llm, p, statements, own, texts, self.readers[-1])
+                for p, own in shown.values()
+            ]
+
+        for f in about:
+            f.seen = "potential"
+        for f, answers in self._map(one, about, "picture", res, required=False):
+            # What is unclear or missing can be so although the picture shows all of it.
+            if "misread" in answers or ("agrees" in answers and f.verdict == "contradiction"):
+                why = "did not agree with the first" if "misread" in answers else "found that it shows all of this"
+                f.verdict, f.seen = "fine", ""
+                f.explanation = f"A second look at the picture {why}. {f.explanation}"
+            elif all(x == "confirmed" for x in answers):
+                f.seen = "confirmed"
+
+    def _statement(self, e: Evidence) -> str:
+        """Without the mark for pictures, which would tell where it comes from."""
+        if not self._picture(e):
+            return e.quote
+        return re.sub(r"^\[In the picture .*?\] ", "", " ".join(self.by_name[e.doc].lines[e.line - 1 : e.end]))
+
     def _shown(self, e: Evidence, f: Finding) -> Evidence:
         """As the reports need it: with its excerpt, and its place in the original file."""
         others = {n for x in f.evidence if x.doc == e.doc for n in range(x.line, x.end + 1)}
         lines = excerpt(self.by_name[e.doc], e.line, e.end, e.quote, others)
-        return replace(e, line=self._source(e.doc, e.line), end=self._source(e.doc, e.end), excerpt=lines)
+        p = self._picture(e)
+        if p:
+            lines = folded(self._statement(e))
+        about = f"{p.label}{f' ({p.where})' if p.where else ''}" if p else ""
+        places = {"line": self._source(e.doc, e.line), "end": self._source(e.doc, e.end)}
+        return replace(e, **places, excerpt=lines, picture=about, image=p.identity if p else "")
 
     def _source(self, doc: str, line: int) -> int:
         """Converted pages are read by converted line but reported by the line in the original file."""
@@ -341,6 +429,14 @@ class Checker:
             return with_excerpts(docs, self.batch_chars, chars)
         return _batches(pieces, self.batch_chars, chars)
 
+    def _limited(self, batches: list) -> None:
+        calls = len(batches) * self.passes * len(self.readers)
+        if calls > self.max_batches:
+            raise TooLarge(
+                f"this needs {calls} large reading calls (limit {self.max_batches}). "
+                f"See the cost with --dry-run, then accept it with --max-batches {calls}, or check a smaller folder"
+            )
+
     def read(self, docs: list[Doc], res: Result) -> list[Finding]:
         def show(part):
             text = [
@@ -363,12 +459,7 @@ class Checker:
                 if related
                 else f"documents are read in {len(batches)} overlapping batches"
             )
-        calls = len(batches) * self.passes * len(self.readers)
-        if calls > self.max_batches:
-            raise TooLarge(
-                f"this needs {calls} large reading calls (limit {self.max_batches}). "
-                f"See the cost with --dry-run, then accept it with --max-batches {calls}, or check a smaller folder"
-            )
+        self._limited(batches)
         # Later passes see the documents in another order, which shifts what gets noticed.
         jobs = [
             (n, b[n % len(b) :] + b[: n % len(b)], model)
@@ -381,7 +472,7 @@ class Checker:
             n, batch, model = job
             more = {"model": model} if model else {}
             text = show(batch) + (f"\n\nThis is review pass {n + 1}." if n else "")
-            return self.llm.ask(P.READ, text, P.READ_SCHEMA, "medium", "read", **more)["findings"]
+            return self.llm.ask(self._rules(P.READ), text, P.READ_SCHEMA, "medium", "read", **more)["findings"]
 
         out, dropped = [], 0
         for items in self._map(one, jobs, "reading", res):
@@ -462,7 +553,7 @@ class Checker:
                 f"Surroundings:\n{doc.numbered(e.line - 12, e.end + 12)}"
             )
         prompt = "\n\n".join(parts) + f"\n\nSuspicion: {f.reason}"
-        a = self.llm.ask(P.JUDGE, prompt, P.JUDGE_SCHEMA, "medium", "judge")
+        a = self.llm.ask(self._rules(P.JUDGE), prompt, P.JUDGE_SCHEMA, "medium", "judge")
         f.verdict, f.severity, f.title = a["verdict"], a["severity"], a["title"]
         f.explanation, f.suggestion = a["explanation"], a["suggestion"]
         return f

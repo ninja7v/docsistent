@@ -9,13 +9,13 @@ import time
 import traceback
 from pathlib import Path
 
-from . import __version__
+from . import __version__, pictures
 from .baseline import Baseline, BaselineError
 from .config import ConfigError, options
 from .document import Doc, chunk
 from .formats import SUFFIXES
 from .links import check_links, check_urls
-from .llm import BACKENDS, DEFAULT_MODEL, LLM, SECOND_READER, LLMError, Unavailable, chosen, reading_size
+from .llm import BACKENDS, DEFAULT_MODEL, LLM, SECOND_READER, SEES, LLMError, Unavailable, chosen, reading_size
 from .load import LoadError, load
 from .pipeline import READ_CHARS, Checker, Result, TooLarge, chars
 from .report import FORMATS, is_report
@@ -124,6 +124,20 @@ def parser() -> argparse.ArgumentParser:
         default=10,
         metavar="N",
         help="refuse to start if reading needs more large calls than this (default 10)",
+    )
+    p.add_argument(
+        "--images",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="also read the pictures in PDF, Word and PowerPoint files and compare them with the text; "
+        "costs one small call each, and only works with Claude so far",
+    )
+    p.add_argument(
+        "--max-images",
+        type=int,
+        default=50,
+        metavar="N",
+        help="refuse to start if there are more different pictures to read than this (default 50)",
     )
     p.add_argument(
         "--max-calls",
@@ -242,6 +256,17 @@ def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
         out.append("Every document is read once, together with the most similar excerpts from all the others.")
     if len(readers) > 1 and len(batches) > 1:
         out.append("Two models read everything; --second-reader none leaves one out, which costs less but finds less.")
+    pictured = 0
+    if a.images:
+        found, able = pictures.find(docs)
+        send = pictures.distinct(found)
+        pictured = len(send)
+        out.append(
+            f"Pictures: {len(send)} small calls. {len(found)} found in {len(able)} PDF, Word and PowerPoint files, "
+            f"{sum(bool(p.why_not) for p in found)} of them left out."
+        )
+        if len(send) > a.max_images:
+            out.append(f"That is over the limit of {a.max_images}. Accept it with --max-images {len(send)}.")
     if calls > a.max_batches:
         out.append(
             f"That is over the limit of {a.max_batches}, so the check would be refused. "
@@ -263,8 +288,9 @@ def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
     claude = a.backend in ("auto", "api", "cli") and a.model in (None, DEFAULT_MODEL)
     if claude and readers == (None, SECOND_READER) and a.mode == "standard":
         # Reading a million characters with both models cost $2.50. Judging and proving ten findings costs up to $1.
+        price = 1 + 0.13 * sent / 100_000 + 0.03 * pictured
         out.append(
-            f"Very rough cost: ${1 + 0.13 * sent / 100_000:.2f} at API list prices, judging by a few measured runs. "
+            f"Very rough cost: ${price:.2f} at API list prices, judging by a few measured runs. "
             "It depends on how much is found."
         )
     else:
@@ -339,6 +365,8 @@ def _run(a: argparse.Namespace) -> int:
             for w in missing:
                 log(f"warning: {w}")
             return 0
+        if a.images and a.mode != "links" and chosen(a.backend) not in SEES:
+            raise LLMError(f"--images does not work with --backend {chosen(a.backend)} yet, only with Claude")
         if a.mode == "links":
             res = Result(docs, links=check_links(docs), links_only=True)
         else:
@@ -348,7 +376,16 @@ def _run(a: argparse.Namespace) -> int:
                 log(f"the answers in {OLD_CACHE} are not used; if they are your own, add --cache-dir {OLD_CACHE}")
             llm = LLM(a.backend, a.model, cache, a.base_url, a.max_calls, a.max_cost)
             res = Checker(
-                llm, a.mode, max(1, a.passes), max(1, a.workers), a.max_batches, log, size, readers, a.compare
+                llm,
+                a.mode,
+                max(1, a.passes),
+                max(1, a.workers),
+                a.max_batches,
+                log,
+                size,
+                readers,
+                a.compare,
+                max(1, a.max_images) * a.images,
             ).run(docs)
             res.stats |= {
                 "calls": llm.calls,

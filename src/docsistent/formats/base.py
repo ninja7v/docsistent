@@ -44,6 +44,10 @@ class Format:
         """(line, target) of the pictures, whose content is not read."""
         return []
 
+    def pictures(self, body: bytes) -> list[dict] | None:
+        """The pictures themselves, as `found` in worker/pictures.py describes them. None if that is not possible."""
+        return None
+
     def links(self, lines: list[str]) -> Iterable[Link]:
         """The kind is "link", or one that is resolved in another way: see links.py."""
         return []

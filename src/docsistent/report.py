@@ -22,16 +22,27 @@ def icons(f: Finding) -> tuple[str, str]:
 
 def basis_icon(f: Finding) -> str:
     """A check mark only for real support: weak support still needs a look."""
-    return "✅" if f.proved and f.kind != "overlap" else "👀"
+    return "✅" if f.proved and f.kind != "overlap" and f.seen != "potential" else "👀"
 
 
 def summary_icon(r: Result) -> str:
     return "📊" if r.findings or r.links or r.warnings else "✅"
 
 
+SEEN = {
+    "confirmed": "a second look at the picture agrees with what was read in it",
+    "potential": "a second look at the picture did not settle it, so check the picture yourself",
+}
+
+
+def place(r: Result, e) -> str:
+    return r.place(e.doc, e.line) + (f", picture: {e.picture}" if e.picture else "")
+
+
 def basis(f: Finding) -> str:
     raised = {"reader": "found by reading", "solver": "found by solver search"}
     s = " and ".join(raised[x] for x in sorted(f.sources))
+    s += f"; {SEEN[f.seen]}" if f.seen else ""
     if not f.proved:
         return s + "; not confirmed by the solver, so check the wording yourself"
     s += {
@@ -58,11 +69,14 @@ def summary(r: Result) -> str:
     return (
         f"{len(r.docs)} documents: {n['contradiction']} contradictions, {n['gap']} gaps, "
         f"{n['ambiguous']} ambiguous ({len(r.dismissed)} suspicions dismissed); {links}"
+        + (f"; {len(r.pictures)} picture{'s' * (len(r.pictures) != 1)} compared with the text" if r.pictures else "")
     )
 
 
 def unread(r: Result) -> str:
     n = len(r.images)
+    if r.pictures:
+        return f"{n} image{'s' * (n != 1)} not checked"
     return f"{n} image{'s' * (n != 1)} not checked: charts, screenshots and diagrams saved as pictures are not read"
 
 
@@ -91,7 +105,7 @@ def text(r: Result, verbose: bool = False) -> str:
         out.append(f"{verdict} {f.verdict.upper()} [{severity} {f.severity}] {f.title}")
         for e in f.evidence:
             quote = "" if e.excerpt else f'  "{" ".join(e.quote.split())}"'
-            out.append(f"  📄 {r.place(e.doc, e.line)}{quote}")
+            out.append(f"  {'🖼️' if e.picture else '📄'} {place(r, e)}{quote}")
             out += [f"    {x}" for x in e.excerpt]
             if verbose:
                 out += [f"      {x}" for x in e.rules]
@@ -141,7 +155,7 @@ def markdown(r: Result, verbose: bool = False) -> str:
         out += [f"{verdict} **{f.verdict.capitalize()}**, {severity} {f.severity} severity", ""]
         for e in f.evidence:
             if e.excerpt:
-                out += [f"📄 `{r.place(e.doc, e.line)}`", "", *fenced(e.excerpt), ""]
+                out += [f"{'🖼️' if e.picture else '📄'} `{place(r, e).replace('`', "'")}`", "", *fenced(e.excerpt), ""]
             else:
                 quote = " ".join(e.quote.split()).replace("`", "'")
                 out += [f'📄 `{r.place(e.doc, e.line)}`: "{quote}"', ""]
@@ -174,6 +188,11 @@ def _plain(f: Finding) -> dict:
     d["sources"] = sorted(f.sources)
     for e in d["evidence"]:
         del e["excerpt"]  # made of the documents, for people
+        del e["image"]
+        if not e["picture"]:
+            del e["picture"]
+    if not d["seen"]:
+        del d["seen"]
     return d
 
 

@@ -32,6 +32,9 @@ class Pdf(Format):
             unit="page",
         )
 
+    def pictures(self, body):
+        return convert("pdf-pictures", body[max(body[:1024].find(b"%PDF-"), 0) :])["pictures"]
+
 
 def _lines(page: dict) -> list[str]:
     lines, fenced = [], False

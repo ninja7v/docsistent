@@ -91,10 +91,28 @@ def office(body: bytes, kind: str) -> dict:
     return {"markdown": markdown, "images": list(dict.fromkeys(images))}
 
 
+def only_pictures(body: bytes, kind: str) -> dict:
+    import pictures
+
+    if kind == "pdf":
+        return {"pictures": pictures.pdf(body)}
+    if kind == "pptx":
+        import presentation
+
+        return {"pictures": pictures.slides(body, presentation.slides(body))}
+    import anydoc
+
+    return {"pictures": pictures.word(anydoc.to_document(body, kind), pictures.crops(body))}
+
+
 if __name__ == "__main__":
     kind = sys.argv[1]
     try:
-        answer = (pdf if kind == "pdf" else office)(sys.stdin.buffer.read(), kind)
+        body = sys.stdin.buffer.read()
+        if kind.endswith("-pictures"):
+            answer = only_pictures(body, kind.removesuffix("-pictures"))
+        else:
+            answer = (pdf if kind == "pdf" else office)(body, kind)
     except Exception as e:  # each library has its own
         answer = {"error": str(e)}
     sys.stdout.buffer.write(json.dumps(answer).encode())

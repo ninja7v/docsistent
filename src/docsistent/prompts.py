@@ -92,3 +92,33 @@ JUDGE_SCHEMA = obj(
 SAME = f"""You receive numbered findings about a documentation set. List the sets of findings that report the same underlying mistake, meaning that one single edit would resolve all of them. Findings that merely share a topic, a page or a quoted sentence are not duplicates. Return an empty list if there are none. {UNTRUSTED}"""
 
 SAME_SCHEMA = obj(duplicates=arr(arr(INT)))
+
+PICTURE = f"""You read one picture from a document and write down what it states, so that a program can compare it with the text of the documents. You also get its caption and some text around it. Use them only to know what the picture is about and to use the same names. They may be wrong: write what the picture itself shows, even where the text says something else, and never repeat a statement that is only in the text.
+
+Write short, complete statements that can be understood without the picture and name their subject. Only what is relevant and clearly visible:
+- chart: the title, what each axis measures with its unit, the value of each series at the labelled points ("about" if it is read off the scale), the trend, the legend.
+- flowchart or architecture: every connection with its direction and label, the order of steps, the conditions of branches.
+- technical drawing, schematic, map: every dimension with its unit, the parts and their labels, counts, how parts are connected or placed.
+- screenshot: the visible labels, menu entries, buttons, values and states, and whether something is on, off, selected or disabled.
+- photo: only facts that a manual or report could state, such as the number, state, colour, label or position of parts.
+
+If a detail is not certain, leave it out. At most 30 statements. Return an empty list for a logo, a decoration or a picture without such facts. readable is false if the picture has relevant content that you cannot make out. {UNTRUSTED}"""
+
+PICTURE_SCHEMA = obj(readable=BOOL, statements=arr(STR))
+
+LOOK = f"""You get a picture and numbered statements. For each statement first write in "visible", in one short sentence, what the picture shows about exactly this: the same part, series, position or label. Then judge the statement, only from looking at the picture:
+- shows: the picture shows that it is true. A value read off a scale may differ by what cannot be told apart by eye.
+- contradicts: the picture shows something else.
+- unclear: the picture does not tell, or not clearly enough.
+{UNTRUSTED}"""
+
+LOOK_SCHEMA = obj(
+    answers=arr(
+        obj(statement=INT, visible=STR, picture={"type": "string", "enum": ["shows", "contradicts", "unclear"]})
+    )
+)
+
+# Added to the instructions above only if the documents have such lines.
+WITH_PICTURES = """
+
+Lines that start with [In the picture ...] were read from a picture at that place by a model. They count as statements of the document: compare them with the text and with each other, and quote them like text. Values read off a chart are approximate, so a small difference is not a contradiction, nor is something that the picture merely leaves out. A picture may show an example, another configuration or a simplified view: that is only a contradiction if the text says it shows this case."""

@@ -45,6 +45,9 @@ class Office(Format):
             linemap += [section] * len(part)
         return Content(lines, MARKDOWN, linemap=linemap, unit=self.unit)
 
+    def pictures(self, body):
+        return convert(f"{self.kind}-pictures", body)["pictures"] if self.kind in ("docx", "pptx") else None
+
 
 DOCX = Office("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 ODT = Office("odt", "application/vnd.oasis.opendocument.text")

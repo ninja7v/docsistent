@@ -51,6 +51,12 @@ def rows(line: str) -> list[tuple[int, int]]:
     return [*out, (start, len(line))]
 
 
+def folded(text: str) -> list[str]:
+    """A text that has no lines around it, such as what a picture says."""
+    text = CONTROLS.sub(" ", text)
+    return ["> | " + text[a:b].rstrip() for a, b in rows(text)]
+
+
 def excerpt(doc: Doc, start: int, end: int, quote: str, others: set[int] = frozenset()) -> list[str]:
     """The lines from start to end with the nearest line of text on each side, unless it is one of the `others`,
     which are shown by themselves."""

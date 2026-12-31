@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 from .document import Doc
-from .pipeline import Finding, Result
+from .pipeline import Evidence, Finding, Result
 
 
 class BaselineError(Exception):
@@ -61,7 +61,12 @@ class Baseline:
         """
         docs = {d.name: d for d in res.docs}
 
+        shown = {p.identity for p in res.pictures}
+        unread = {doc for doc, _, _ in res.images}
+
         def present(e):
+            if e.get("image"):  # unknown if not all pictures were read this time
+                return e["image"] in shown or not shown or e["doc"] in unread
             return e["doc"] not in docs or docs[e["doc"]].plain(e["quote"]) in docs[e["doc"]].plain_text
 
         broken = {(b.doc, b.target) for b in res.accepted_links}
@@ -73,7 +78,11 @@ class Baseline:
 
 
 def _entry(f: Finding) -> dict:
-    return {"title": f.title, "verdict": f.verdict, "evidence": [{"doc": e.doc, "quote": e.quote} for e in f.evidence]}
+    return {"title": f.title, "verdict": f.verdict, "evidence": list(map(_place, f.evidence))}
+
+
+def _place(e: Evidence) -> dict:
+    return {"doc": e.doc, "quote": e.quote} | ({"image": e.image} if e.image else {})
 
 
 def _overlap(doc: Doc, a: str, b: str) -> bool:
@@ -93,7 +102,9 @@ def _same(f: Finding, entry: dict, docs: dict[str, Doc]) -> bool:
         hit = {
             n
             for n, x in enumerate(entry["evidence"])
-            if x["doc"] == e.doc and e.doc in docs and _overlap(docs[e.doc], e.quote, x["quote"])
+            if x["doc"] == e.doc
+            and x.get("image", "") == e.image  # a model describes the same picture in other words each time
+            and (e.image or (e.doc in docs and _overlap(docs[e.doc], e.quote, x["quote"])))
         }
         if not hit:  # a statement that was never accepted
             return False

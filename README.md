@@ -159,6 +159,7 @@ Other file types are refused.
 | `--compare related` | How [large sets](#checking-many-documents-together) are compared: `all`, `related` or `auto` (default), which takes the one that sends less text. |
 | `--second-reader MODEL` | Another model of the same provider that also reads everything, because two models miss different things. `none` switches it off. Only the default Claude model has one by default. |
 | `--check-urls` | Also requests the web addresses that local files link to. Only the answers 404 and 410 count as broken; other failures are mentioned on the terminal. |
+| `--images` | Also reads the pictures in PDF, Word and PowerPoint files, see [below](#comparing-pictures-with-the-text). |
 | `--baseline FILE` | Hides the findings accepted in this file, see [below](#accepting-findings). |
 | `--max-calls N` | Stops after N model calls of any size, not counting cached answers. Useful with `--mode deep`, whose number of calls is not known in advance. The same command then continues where it stopped. |
 | `--max-cost USD` | Starts no more model calls once they have cost this much at API list prices. Calls that are already running still finish, so the total can end somewhat higher. Only with Claude Code, because the others do not tell the price; use `--max-calls` there. `none` switches off a limit from `pyproject.toml`. |
@@ -168,6 +169,25 @@ Other file types are refused.
 
 Exit code 2 means the check could not run, or that part of it failed and nothing else was found.
 Failed parts are listed as warnings in every format, including suspicions that could not be judged.
+
+### Comparing pictures with the text
+
+With `--images`, docsistent also reads charts, diagrams, technical drawings, screenshots, maps and photos, and reports where they contradict the text or each other.
+This is new and works for PDF, Word (.docx) and PowerPoint (.pptx) files, with Claude.
+
+```sh
+docsistent manuals/ --images --dry-run   # free: how many pictures would be read
+docsistent manuals/ --images
+```
+
+1. The pictures are found on your computer. In a PDF this includes drawings that are not image files.
+   Icons and logos are left out, and equal pictures are read once.
+2. A model writes down what each picture shows, and this is checked together with the text.
+3. Before a contradiction with a picture is reported, a second model looks at the picture again, without being told what is suspected.
+   The report says whether it agreed, or whether you should check the picture yourself. If the picture turns out to agree with the text, nothing is reported.
+
+Each picture costs one small call, in our tests $0.02 to $0.03 at list price with the second look. More than 50 are refused until you accept them with `--max-images N`.
+What was left out or could not be read stays listed as "not checked".
 
 ### Accepting findings
 
@@ -196,7 +216,7 @@ baseline = "docsistent-baseline.json"
 fail-on = "gap"
 ```
 
-Also possible: `batch-chars`, `check-urls`, `compare`, `crawl`, `format`, `gitignore`, `max-batches`, `max-calls`, `max-cost`, `mode`, `model`, `passes`, `second-reader`, `workers`.
+Also possible: `batch-chars`, `check-urls`, `compare`, `crawl`, `format`, `gitignore`, `images`, `max-batches`, `max-calls`, `max-cost`, `max-images`, `mode`, `model`, `passes`, `second-reader`, `workers`.
 `backend`, `base-url`, `cache-dir`, `output` and `smt-dir` are refused, so that a repository you downloaded cannot choose who receives your documents, which files are written or which saved answers are used.
 
 ### In GitHub Actions
@@ -383,6 +403,40 @@ Read these numbers with care too:
 - Whether the 7 findings and the other 30 in the first set are real was only checked by reading them, with an AI, not by independent people.
 - The models may have seen these texts in training.
 
+### On pictures
+
+`bench/pictures.py` makes ten small PDF, Word and PowerPoint documents, each with a chart, a diagram, a technical drawing, a screenshot or a map.
+In one version a sentence contradicts the picture, in the other it agrees. One run in December 2026, for $1.01 at list price:
+
+| Documents | Result |
+|---|---|
+| 10 with a contradiction | 10 found, 9 of them confirmed by the second look |
+| 10 without | no false alarm |
+
+These pictures are clean and simple, and were made for this test.
+
+`bench/pictures_real.py` uses real pictures with claims by other people: 40 in each row, chosen at random, half of them with a wrong claim.
+One run each in December 2026, scored with the labels of the datasets as they are:
+
+| Pictures | Wrong claims found | of them confirmed | False alarms | of them confirmed |
+|---|---|---|---|---|
+| App screenshots (ScreenQA) | 20 of 20 | 19 | 1 of 20 | 1 |
+| School-book diagrams (AI2D) | 17 of 20 | 17 | 1 of 20 | 1 |
+| Charts in scientific papers (SciVer) | 17 of 20 | 15 | 8 of 20 | 3 |
+| 40 other charts (SciVer) | 20 of 20 | 15 | 9 of 20 | 7 |
+
+The second look was made stricter after the first three rows had been examined. Only the last row was new to the program.
+
+The author of this test looked at the pictures behind every error, so this part is not independent:
+
+- Screenshots and diagrams: none is a clear error of docsistent. The labels are wrong, the picture cannot settle the claim,
+  or the diagram really has a mistake in it.
+- Charts: in 11 of the 17 false alarms the chart does contradict the claim, although the dataset calls it right. Two are arguable.
+  Four are errors of docsistent, and two of these were confirmed by the second look.
+  The three misses are real: small differences, counting many peaks, and distances between clouds of points.
+
+So check findings about dense charts yourself, also confirmed ones.
+
 ### On planted mistakes
 
 `bench/bench.py` plants errors and decoys (statements that only look contradictory) in real documentation.
@@ -456,14 +510,18 @@ It also found mistakes in the original texts, for example:
   The judge is what filters these.
 - It checks documents against each other, not against the code.
   Consistent documentation can still be false.
-- Pictures are not read: charts, screenshots and exported diagrams.
-  Their captions and descriptions are, and so are text labels in SVG diagrams inside HTML pages.
+- Pictures are only read with `--images`, see [below](#comparing-pictures-with-the-text). Without it:
+  their captions and descriptions are read, and so are text labels in SVG diagrams inside HTML pages.
   Every report except `--mode links` lists the pictures that were skipped, leaving out badges and images marked as decoration.
 - Results can vary between uncached runs.
 
 <details>
 <summary><b>Smaller limits</b></summary>
 
+- With `--images`, these are not found: diagrams made of Word shapes (only their texts are read), in PowerPoint lines that are not attached to shapes, images that PowerPoint takes from the layout,
+  and in PDF files drawings that are very small or look like a table. EMF and WMF images are listed, but cannot be read.
+- An accepted finding between two pictures hides later findings between the same two, as a model words what it sees differently each time.
+- Without `--images`, drawings in a PDF that are not image files are not listed as skipped.
 - A scanned PDF must go through text recognition (OCR) first.
   Scanned pages among normal ones are listed with the pictures.
   Formulas and complex tables can come out garbled, so check such findings in the PDF.
@@ -488,6 +546,8 @@ uv run ruff check --fix                        # find mistakes, fix the simple o
 sh bench/fetch.sh                              # download the benchmark documents
 uv run python bench/recall.py huge 200000      # does the search find related excerpts? Free, needs saved answers
 uv run python bench/labelled.py fetch          # then before, after, articles or proof instead of fetch; these cost money
+uv run python bench/pictures.py                # shows how to make and check documents with pictures
+uv run python bench/pictures_real.py           # the same with real pictures
 uv run python bench/bench.py redis             # or httpx, big, huge; see the table for the cost, add --backend for another model
 ```
 
