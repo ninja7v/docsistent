@@ -12,8 +12,8 @@ from docsistent import prompts as P
 from docsistent.baseline import Baseline
 from docsistent.config import options
 from docsistent.document import Doc
-from docsistent.llm import DEFAULT_MODEL, SECOND_READER, reading_size
-from docsistent.load import LoadError, _excluded, load
+from docsistent.llm import DEFAULT_MODEL, SECOND_READER, reading_size, reads_images
+from docsistent.load import LoadError, excluded, load
 from docsistent.pipeline import Evidence, Finding, Result
 
 
@@ -32,7 +32,7 @@ from docsistent.pipeline import Evidence, Finding, Result
     ],
 )
 def test_exclude_patterns(pattern, path, hit):
-    assert bool(_excluded([pattern], path, f"docs/{path}")) is hit
+    assert bool(excluded([pattern], path, f"docs/{path}")) is hit
 
 
 def test_exclude(run, tmp_path):
@@ -220,6 +220,28 @@ def test_long_reading_needs_a_model_that_can(run, tmp_path):
 
     assert calls() == 2 and calls("--model", SECOND_READER) == 1
     assert calls("--model", "m") > 1 and calls("--backend", "codex", "--model", SECOND_READER) > 1
+
+
+def test_which_models_read_images():
+    assert reads_images(DEFAULT_MODEL) and reads_images(SECOND_READER) and reads_images("z-ai/glm-5.4:free")
+    assert reads_images("deepseek/deepseek-v4-pro") is False
+    assert reads_images("somebody-7b") is None and reads_images(None) is None
+
+
+@pytest.mark.parametrize(
+    "model, why",
+    [
+        ("deepseek-v4-pro", "deepseek-v4-pro, which does not read images"),
+        ("deepseek-flash", "deepseek-flash can read images, but docsistent cannot send them"),
+        ("somebody-7b", "only with Claude"),
+    ],
+)
+def test_images_say_why_a_model_cannot_be_used(tmp_path, monkeypatch, capsys, model, why):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "x")
+    (tmp_path / "a.md").write_text("Text.", encoding="utf-8")
+    options = [str(tmp_path), "--images", "--backend", "deepseek", "--model", model]
+    assert cli.main(options) == 2 and why in capsys.readouterr().err  # before anything is sent
+    assert cli.main([*options, "--dry-run"]) == 0 and why in capsys.readouterr().out
 
 
 def test_reading_size_follows_the_model():

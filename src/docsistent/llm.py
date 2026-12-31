@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 from pathlib import Path
+from typing import NamedTuple
 
 from . import agents, chat
 from .errors import LLMError, Unavailable
@@ -19,62 +20,70 @@ from .safe import which
 DEFAULT_MODEL = "claude-opus-5-6"
 # Reads everything a second time: two models miss different things, and one long text costs less than overlapping parts.
 SECOND_READER = "claude-sonnet-5-6"
-# Tokens that the newest models of each series accept as input, as documented by their providers in December 2026.
-# This can be less than the advertised context, which may include the answer. Other models get the usual size.
-INPUT_TOKENS = {
+
+
+class Model(NamedTuple):
+    input_tokens: int  # that it accepts
+    images: bool  # whether it can read them; docsistent only sends them to the backends in SEES
+
+
+# The newest models of each series. Limits: documentation of the providers, December 2026.
+# Images: the list of OpenRouter, and the documentation of some providers, January 2027.
+# The limit can be less than the advertised context, which may include the answer. Other models get the usual size.
+MODELS = {
     # Anthropic
-    "claude-fable-5-2": 1_000_000,
-    "claude-opus-5-6": 1_000_000,
-    "claude-sonnet-5-6": 1_000_000,
-    "claude-haiku-5-5": 1_000_000,
+    "claude-fable-5-2": Model(1_000_000, images=True),
+    "claude-opus-5-6": Model(1_000_000, images=True),
+    "claude-sonnet-5-6": Model(1_000_000, images=True),
+    "claude-haiku-5-5": Model(1_000_000, images=True),
     # OpenAI: 1,050,000 with an answer of up to 128,000
-    "gpt-6.3-astra": 922_000,
-    "gpt-6.2-sol": 922_000,
-    "gpt-6.1-terra": 922_000,
-    "gpt-6-luna": 922_000,
+    "gpt-6.3-astra": Model(922_000, images=True),
+    "gpt-6.2-sol": Model(922_000, images=True),
+    "gpt-6.1-terra": Model(922_000, images=True),
+    "gpt-6-luna": Model(922_000, images=True),
     # Google
-    "gemini-4-carbon": 1_048_576,
-    "gemini-4-neon": 1_048_576,
-    "gemini-4-hydrogen": 1_048_576,
-    "gemini-helium": 1_048_576,
-    "gemini-3.8-flash": 1_048_576,
-    "gemini-3.5-flash-lite": 1_048_576,
+    "gemini-4-carbon": Model(1_048_576, images=True),
+    "gemini-4-neon": Model(1_048_576, images=True),
+    "gemini-4-hydrogen": Model(1_048_576, images=True),
+    "gemini-helium": Model(1_048_576, images=True),
+    "gemini-3.8-flash": Model(1_048_576, images=True),
+    "gemini-3.5-flash-lite": Model(1_048_576, images=True),
     # DeepSeek
-    "deepseek-flash": 1_000_000,
-    "deepseek-v4.1-flash": 1_000_000,
-    "deepseek-v4-pro": 1_000_000,
+    "deepseek-flash": Model(1_000_000, images=True),
+    "deepseek-v4.1-flash": Model(1_000_000, images=True),
+    "deepseek-v4-pro": Model(1_000_000, images=False),
     # Alibaba: 1,000,000 with the answer; this is the limit when the model thinks
-    "qwen4-max": 983_616,
-    "qwen3.7-plus": 983_616,
-    "qwen3.8-flash": 983_616,
+    "qwen4-max": Model(983_616, images=True),
+    "qwen3.7-plus": Model(983_616, images=True),
+    "qwen3.8-flash": Model(983_616, images=True),
     # Moonshot AI
-    "kimi-k3.1-pro": 1_048_576,
-    "kimi-k3.1-pro-highspeed": 1_048_576,
-    "kimi-k3.2-flash": 1_048_576,
+    "kimi-k3.1-pro": Model(1_048_576, images=True),
+    "kimi-k3.1-pro-highspeed": Model(1_048_576, images=True),
+    "kimi-k3.2-flash": Model(1_048_576, images=True),
     # Meta
-    "muse-wonder-1.0": 1_048_576,
-    "muse-spark-1.3": 1_048_576,
-    "muse-ember-1.1": 1_048_576,
+    "muse-wonder-1.0": Model(1_048_576, images=True),
+    "muse-spark-1.3": Model(1_048_576, images=True),
+    "muse-ember-1.1": Model(1_048_576, images=True),
     # MiniMax
-    "minimax-m4": 1_000_000,
-    "minimax-m4-highspeed": 1_000_000,
-    "minimax-m3.1-flash": 1_000_000,
+    "minimax-m4": Model(1_000_000, images=True),
+    "minimax-m4-highspeed": Model(1_000_000, images=True),
+    "minimax-m3.1-flash": Model(1_000_000, images=True),
     # Mistral
-    "mistral-5-flash": 1_000_000,
-    "mistral-5-nano": 1_000_000,
-    "mistral-large-4": 1_000_000,
-    "mistral-large-latest": 1_000_000,
+    "mistral-5-flash": Model(1_000_000, images=True),
+    "mistral-5-nano": Model(1_000_000, images=True),
+    "mistral-large-4": Model(1_000_000, images=True),
+    "mistral-large-latest": Model(1_000_000, images=True),
     # StepFun
-    "step-5": 1_000_000,
+    "step-5": Model(1_000_000, images=True),
     # xAI
-    "grok-4.7": 500_000,
+    "grok-4.7": Model(500_000, images=True),
     # Xiaomi
-    "mimo-v2.6-pro": 1_000_000,
-    "mimo-v2.6-flash": 1_000_000,
+    "mimo-v2.6-pro": Model(1_000_000, images=True),
+    "mimo-v2.6-flash": Model(1_000_000, images=True),
     # Z.ai
-    "glm-5.4": 1_000_000,
-    "glm-5.3-flash": 1_000_000,
-    "glm-5.3-flashx": 1_000_000,
+    "glm-5.4": Model(1_000_000, images=True),
+    "glm-5.3-flash": Model(1_000_000, images=True),
+    "glm-5.3-flashx": Model(1_000_000, images=True),
 }
 OLLAMA_CHARS = 40_000  # what a small model can read on an ordinary computer
 CHARS_PER_TOKEN = 1.5  # English has 2.5 to 4, but tables and code have fewer, and the answer needs room too
@@ -110,10 +119,20 @@ def reading_size(backend: str, model: str | None) -> int | None:
         return OLLAMA_CHARS
     elif backend in agents.AGENTS or backend == "openai-compatible":
         return None
+    known = _known(model)
+    return int(known.input_tokens * CHARS_PER_TOKEN) if known else None
+
+
+def reads_images(model: str | None) -> bool | None:
+    """Whether the model can read images. None if that is not known."""
+    known = _known(model)
+    return known.images if known else None
+
+
+def _known(model: str | None) -> Model | None:
     # OpenRouter writes vendor/model:variant, with a dot where Anthropic has a dash.
     name = (model or "").rsplit("/", 1)[-1].split(":")[0].lower().replace(".", "-")
-    tokens = next((n for known, n in INPUT_TOKENS.items() if known.replace(".", "-") == name), None)
-    return int(tokens * CHARS_PER_TOKEN) if tokens else None
+    return next((m for known, m in MODELS.items() if known.replace(".", "-") == name), None)
 
 
 def obj(**props) -> dict:

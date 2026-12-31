@@ -97,7 +97,7 @@ def test_html_lines_map_back_to_the_source():
     "name, text, found",
     [
         ("a.md", "x\n![Flow](img/flow.png) and ![a [b]](two.png)", [(2, "img/flow.png"), (2, "two.png")]),
-        ("a.md", "![Flow][flow]\n\n[flow]: flow.png", [(1, "flow")]),
+        ("a.md", "![Flow][flow]\n\n[flow]: flow.png", [(1, "flow.png")]),
         ("a.md", "<img\n  src='flow.png'\n  alt='Flow'>", [(1, "flow.png")]),
         ("a.md", "```mermaid\nA-->B\n```\n`![x](y.png)`\n```\n![x](y.png)\n```", []),
         ("a.md", "![build](https://img.shields.io/x.svg) <img src='line.png' alt=''>", []),
@@ -124,7 +124,7 @@ def test_html_image_descriptions_and_diagram_text_are_kept():
         (2, "a.png"),
         (3, "b%20c.png"),
         (4, "inline-svg"),
-        (6, "inline-image"),
+        (6, "inline-image-1"),
     ]
 
 

@@ -28,6 +28,11 @@ class Doc:
     linemap: list[int] | None = None  # source line of each line, for converted documents
     markup: Format = None  # the language of the lines; by default the name tells
     unit: str = "line"  # what source_line counts: "line", "page", "section" or "slide"
+    # For the pictures that it links to, see linked.py:
+    root: Path | None = None  # the folder of the project, which they have to be in
+    exclude: tuple[str, ...] = ()
+    own: bool = False  # on a server in the user's own network, which they named
+    inline: dict[str, str] = field(default_factory=dict)  # data addresses that were taken out of the text, by target
 
     def __post_init__(self):
         if self.markup is None:
@@ -45,7 +50,12 @@ class Doc:
 
     def images(self) -> list[tuple[int, str]]:
         """(line, target) of the pictures, whose content is not read. Badges are left out."""
-        return [(n, x) for n, x in self.markup.images(self.lines) if not re.search(r"shields\.io|badge", x, re.I)]
+        found = [(n, x) for n, x in self.markup.images(self.lines) if not self.badge(x)]
+        return [(n, "inline-image" if x.startswith("data:") else x) for n, x in found]
+
+    @staticmethod
+    def badge(target: str) -> bool:
+        return not target.startswith("data:") and bool(re.search(r"shields\.io|badge", target, re.I))
 
     def source_line(self, line: int) -> int:
         return self.linemap[line - 1] if self.linemap else line

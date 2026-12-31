@@ -37,7 +37,7 @@ Describing pictures is only a means.
 | `Format.pictures(body)` | finds the pictures of one format | add the method to another format |
 | `formats/worker/pictures.py` | does it in the isolated process | |
 | `pictures.py` | filter, read, place in the document, look again | |
-| `LLM.ask(..., images=)` | sends pictures | add a provider to `SEES` and send them in its call |
+| `LLM.ask(..., images=)` | sends pictures | add a provider to `SEES` and send them in its call; `MODELS` tells which models can read images |
 
 It is off by default (`--images`), as it costs money. `--dry-run` shows how many pictures would be sent.
 
@@ -50,5 +50,8 @@ It is off by default (`--images`), as it costs money. `--dry-run` shows how many
    Lines that branch, as in organisation charts, are followed if none of their ends is loose.
    The same rules (`formats/worker/diagrams.py`) apply to PowerPoint lines that are not attached to shapes.
    Still to do: EMF and WMF files.
-3. Markdown, HTML and LaTeX (files beside the document), and SVG (labels are text, so partly without AI).
+3. Done: pictures that Markdown, HTML and other text files link to (`linked.py`), and the texts of SVG drawings, without AI.
+   Finding them was tried on the documentation of FastAPI, Prometheus, Hugo and VS Code.
+   Ten excerpts of these were then checked with Sonnet 5.6: a sentence that contradicts the screenshot was added to five,
+   and one that agrees to the other five. All five were found, without a false alarm, for $0.29 (January 2027). Still to do: what the lines in an SVG connect.
 4. Other providers.

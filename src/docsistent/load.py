@@ -44,19 +44,20 @@ def _ascii_url(url: str) -> str:
     return urllib.parse.urlunsplit((parts.scheme, host, quote(parts.path), quote(parts.query), ""))
 
 
-def _fetch(url: str, own: bool | None = None) -> Doc:
-    """`own` says that the user named a server in their own network. Only then may anything in there be read:
-    a site on the internet could redirect to it, and the text would go to the AI provider.
+def fetch(url: str, own: bool, limit: int) -> tuple[bytes, str, str | None, str]:
+    """(content, media type, charset, final address).
+
+    `own` says that the user named a server in their own network. Only then may anything in there be read:
+    a site on the internet could redirect to it, and the content would go to the AI provider.
     """
-    own = in_own_network(url) if own is None else own
     m = re.match(r"https://github\.com/([^/]+/[^/]+)/blob/(.+)", url)
     target = f"https://raw.githubusercontent.com/{m[1]}/{m[2]}" if m else url
     try:
         req = urllib.request.Request(_ascii_url(target), headers={"User-Agent": USER_AGENT})
         with (urllib.request.urlopen if own else open_public)(req, timeout=30) as r:
-            body, ctype, final = r.read(MAX_PAGE + 1), r.headers.get_content_type(), r.geturl()
+            body, ctype, final = r.read(limit + 1), r.headers.get_content_type(), r.geturl()
             charset = r.headers.get_content_charset()
-            if len(body) <= MAX_PAGE and r.length:  # a limited read does not complain about a cut page
+            if len(body) <= limit and r.length:  # a limited read does not complain about a cut page
                 raise http.client.IncompleteRead(body, r.length)
     except urllib.error.HTTPError as e:
         raise (NotADocument if e.code in (404, 410) else LoadError)(f"cannot fetch {url}: {e}") from e
@@ -65,8 +66,14 @@ def _fetch(url: str, own: bool | None = None) -> Doc:
         if isinstance(why, OwnNetwork):
             raise LoadError(f"{url} leads into your own network: {why}. Name that address itself to read it") from e
         raise LoadError(f"cannot fetch {url}: {e!r}") from e
-    if len(body) > MAX_PAGE:
+    if len(body) > limit:
         raise LoadError(f"{url} is too large")
+    return body, ctype, charset, final
+
+
+def _fetch(url: str, own: bool | None = None) -> Doc:
+    own = in_own_network(url) if own is None else own
+    body, ctype, charset, final = fetch(url, own, MAX_PAGE)
     kind = format_of_response(ctype, urllib.parse.urlsplit(final).path)
     if not kind:
         raise NotADocument(f"{url} is {ctype}, not a document that can be read")
@@ -74,7 +81,8 @@ def _fetch(url: str, own: bool | None = None) -> Doc:
         c = kind.read(body, charset)
     except ValueError as e:
         raise NotADocument(f"{url}: {e}") from e
-    return Doc(url, c.lines, url=final, links=c.links, linemap=c.linemap, markup=c.markup, unit=c.unit)
+    more = {"links": c.links, "linemap": c.linemap, "markup": c.markup, "unit": c.unit, "inline": c.inline}
+    return Doc(url, c.lines, url=final, own=own, **more)
 
 
 def _folder(url: str) -> tuple[str, str]:
@@ -86,7 +94,7 @@ def _folder(url: str) -> tuple[str, str]:
     return parts.netloc.lower(), f"{head}/"
 
 
-def _excluded(patterns: Iterable[str], path: str, full: str = "") -> set[str]:
+def excluded(patterns: Iterable[str], path: str, full: str = "") -> set[str]:
     """The patterns that match a path or a folder above it, ignoring case.
 
     Without a slash a pattern matches a name at any depth, otherwise the path from the checked folder,
@@ -183,9 +191,9 @@ def _crawl(
             and (parts.path.startswith(folder) or f"{parts.path}/" == folder)
         )
 
-    def excluded(u):
+    def unwanted(u):
         path = urllib.parse.unquote(urllib.parse.urlsplit(u).path)
-        hits = _excluded(exclude, path.removeprefix(urllib.parse.unquote(folder)))
+        hits = excluded(exclude, path.removeprefix(urllib.parse.unquote(folder)))
         if used is not None:
             used.update(hits)
         return bool(hits)
@@ -207,14 +215,14 @@ def _crawl(
             new_host, new_folder = _folder(final)
             if new_host != host or not new_folder.startswith(folder):
                 host, folder = new_host, new_folder
-        elif not inside(final) or (final != current and (final in seen or excluded(final))):
+        elif not inside(final) or (final != current and (final in seen or unwanted(final))):
             continue
         seen.add(final)
         docs.append(doc)
         for href in doc.links:
             try:
                 nxt = urllib.parse.urljoin(final, href.strip()).split("#")[0].split("?")[0]
-                if nxt in seen or not inside(nxt) or excluded(nxt):
+                if nxt in seen or not inside(nxt) or unwanted(nxt):
                     continue
             except ValueError:  # malformed address
                 continue
@@ -228,12 +236,24 @@ def _crawl(
     return docs
 
 
-def _read(path: Path, name: str) -> Doc:
+def _read(path: Path, name: str, root: Path | None = None, exclude: Iterable[str] = ()) -> Doc:
     try:
         c = format_of(path.name).read(path.read_bytes())
     except (OSError, ValueError) as e:
         raise LoadError(f"cannot read {path}: {e}") from e
-    return Doc(name, c.lines, path=path, links=c.links, linemap=c.linemap, markup=c.markup, unit=c.unit)
+    more = {"links": c.links, "linemap": c.linemap, "markup": c.markup, "unit": c.unit, "inline": c.inline}
+    return Doc(name, c.lines, path=path, root=root, exclude=tuple(exclude), **more)
+
+
+def _project(folder: Path) -> Path:
+    """The Git repository around a folder, and otherwise the folder itself."""
+    folder, home = folder.resolve(), Path.home().resolve()
+    for x in (folder, *folder.parents):
+        if x == home or x in home.parents:  # some keep all their files in one
+            break
+        if (x / ".git").exists():
+            return x
+    return folder
 
 
 def _has_source(pdf: Path, files: list[Path]) -> bool:
@@ -242,7 +262,8 @@ def _has_source(pdf: Path, files: list[Path]) -> bool:
 
 def _with_includes(path: Path, warnings: list[str], exclude: Iterable[str], used: set[str]) -> list[Doc]:
     """A file, and those it is composed of."""
-    docs = [_read(path, path.as_posix())]
+    root = _project(path.parent)
+    docs = [_read(path, path.as_posix(), root, exclude)]
     folder, seen = path.parent.resolve(), {path.resolve()}
     for doc in docs:  # grows
         for target in doc.markup.includes(doc.lines):
@@ -254,12 +275,12 @@ def _with_includes(path: Path, warnings: list[str], exclude: Iterable[str], used
                 warnings.append(f"a file is missing from the check: {doc.name} includes {target}, outside its folder")
                 continue
             inner = file.relative_to(folder)
-            hits = _excluded(exclude, inner.as_posix(), (path.parent / inner).as_posix())
+            hits = excluded(exclude, inner.as_posix(), (path.parent / inner).as_posix())
             used |= hits
             if hits:
                 continue
             try:
-                docs.append(_read(file, (path.parent / inner).as_posix()))
+                docs.append(_read(file, (path.parent / inner).as_posix(), root, exclude))
             except LoadError as e:
                 warnings.append(f"a file is missing from the check: {e}")
     return docs
@@ -295,7 +316,7 @@ def load(
                 raise LoadError(f"no documentation files in {src}")
             kept = []
             for f in found:
-                hits = _excluded(exclude, f.relative_to(p).as_posix(), f.as_posix())
+                hits = excluded(exclude, f.relative_to(p).as_posix(), f.as_posix())
                 used |= hits
                 if not hits:
                     kept.append(f)
@@ -311,13 +332,14 @@ def load(
             found = [f for f in found if f not in exports]
             if not found:
                 raise LoadError(f"every documentation file in {src} is excluded or ignored by Git")
+            root = _project(p)
             for f in found:
                 if not f.resolve().is_relative_to(p.resolve()):
                     # In somebody else's folder this could be any file of this computer.
                     warnings.append(f"a file is missing from the check: {f} is a link to a place outside {src}")
                     continue
                 try:
-                    docs.append(_read(f, f.relative_to(p).as_posix()))
+                    docs.append(_read(f, f.relative_to(p).as_posix(), root, exclude))
                 except LoadError as e:
                     warnings.append(f"a file is missing from the check: {e}")
         elif p.is_file():

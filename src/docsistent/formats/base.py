@@ -19,6 +19,7 @@ class Content:
     links: list[str] = field(default_factory=list)  # for crawling
     linemap: list[int] | None = None  # source line of each line, for converted documents
     unit: str = "line"  # what the linemap counts, if the source has no lines: "page", "section" or "slide"
+    inline: dict[str, str] = field(default_factory=dict)  # pictures inside the document, see Doc
 
 
 class Format:
@@ -35,7 +36,15 @@ class Format:
 
     def read(self, body: bytes, charset: str | None = None) -> Content:
         """Raises ValueError if this is not a document of this format."""
-        return Content(split_lines(decode(body, charset)), self)
+        inline: dict[str, str] = {}
+
+        def name(m):  # it can be larger than all of the text, and says nothing to a reader
+            target = f"inline-image-{len(inline) + 1}"
+            inline[target] = m[0]
+            return target
+
+        text = re.sub(r"data:image/[\w.+\-]+;base64,[A-Za-z0-9+/=]{100,}", name, decode(body, charset))
+        return Content(split_lines(text), self, inline=inline)
 
     def headings(self, lines: list[str]) -> list[Heading]:
         return []

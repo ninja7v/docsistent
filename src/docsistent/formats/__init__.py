@@ -42,6 +42,7 @@ def format_of_response(media_type: str, name: str) -> Format | None:
 
 __all__ = [
     "FORMATS",
+    "HTML",
     "LATEX",
     "SUFFIXES",
     "Content",

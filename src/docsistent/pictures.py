@@ -11,15 +11,17 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from textwrap import shorten
 
+from . import linked
 from . import prompts as P
 from .document import Doc, locate
-from .formats import format_of
+from .formats import HTML, format_of
 
 SMALLEST = 48  # pixels; an icon
 SMALLEST_AREA = 10_000
 LARGEST = 8000  # pixels a side, and bytes: what Claude accepts
 MOST_BYTES = 3_500_000  # a third more when sent as text
 LOGO_AREA = 0.1  # of the page; a figure that is larger is not a logo, even if others look like it
+LOGO_PIXELS = 150_000  # the same for pictures whose size on the page is not known
 LOGO = 3  # the same picture in so many places says nothing about any of them
 
 
@@ -39,6 +41,7 @@ class Picture:
     same: str = ""  # see `identity`
     visible: list[float] | None = None  # the part of the image that the document shows, as in `box`
     certain: bool = False  # the statements come from the file, not from looking at the picture
+    line: int = 0  # of the document, if it is known where the picture belongs
 
     @property
     def identity(self) -> str:
@@ -69,10 +72,14 @@ class Picture:
 
 def find(docs: Iterable[Doc]) -> tuple[list[Picture], list[str]]:
     """The pictures of the documents that can give them, and the names of these documents. Nothing is sent."""
-    out, able = [], []
+    docs = list(docs)
+    able, texts = [], []
+    out: list[Picture] = []
     for doc in docs:
         kind = format_of(doc.path.name) if doc.path else None
-        if not kind:
+        if not kind or not kind.converted or kind is HTML:
+            if doc.unit == "line":  # not an Office file from the web
+                texts.append(doc)
             continue
         try:
             given = kind.pictures(doc.path.read_bytes())
@@ -90,11 +97,15 @@ def find(docs: Iterable[Doc]) -> tuple[list[Picture], list[str]]:
             if same not in seen:  # Office can store a picture twice, for older versions
                 seen.add(same)
                 out.append(p)
+    out += [Picture(**x) for x in linked.pictures(texts)]
+    able += [x for x in dict.fromkeys(p.doc for p in out if p.line) if x not in able]
     places = Counter(same for same, _, _ in {(p.identity, p.doc, p.part) for p in out})
     for p in out:
         if not p.certain:
             p.media, size = kind_of(p.data)
             p.why_not = p.why_not or useless(p, size, places[p.identity])
+        elif p.line and places[p.identity] >= LOGO:  # its texts would be repeated as often
+            p.statements, p.why_not = [], f"repeated in {places[p.identity]} places, like a logo"
     return out, able
 
 
@@ -104,6 +115,7 @@ def useless(p: Picture, size: tuple[int, int], places: int) -> str:
     if size[0] and (min(size) < SMALLEST or size[0] * size[1] < SMALLEST_AREA):
         return "too small to say much"
     large = p.box and (p.box[2] - p.box[0]) * (p.box[3] - p.box[1]) > LOGO_AREA
+    large = large or (p.line and size[0] * size[1] > LOGO_PIXELS)
     if places >= LOGO and not p.caption and not large:
         return f"repeated in {places} places, like a logo"
     if max(size) > LARGEST or len(p.data) > MOST_BYTES:
@@ -200,6 +212,8 @@ def placed(doc: Doc, pictures: list[Picture]) -> tuple[Doc, dict[int, Picture]]:
 
 def _spot(doc: Doc, p: Picture) -> int:
     """The line after which it belongs: its caption, the text before it, or the end of its page."""
+    if p.line:
+        return p.line
     own = [n for n in range(1, len(doc.lines) + 1) if doc.source_line(n) == p.part]
     if not own:
         return len(doc.lines)

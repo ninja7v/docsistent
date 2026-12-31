@@ -15,7 +15,18 @@ from .config import ConfigError, options
 from .document import Doc, chunk
 from .formats import SUFFIXES
 from .links import check_links, check_urls
-from .llm import BACKENDS, DEFAULT_MODEL, LLM, SECOND_READER, SEES, LLMError, Unavailable, chosen, reading_size
+from .llm import (
+    BACKENDS,
+    DEFAULT_MODEL,
+    LLM,
+    SECOND_READER,
+    SEES,
+    LLMError,
+    Unavailable,
+    chosen,
+    reading_size,
+    reads_images,
+)
 from .load import LoadError, load
 from .pipeline import BILLED_CHARS, READ_CHARS, Checker, Result, TooLarge, chars
 from .report import FORMATS, is_report
@@ -135,7 +146,7 @@ def parser() -> argparse.ArgumentParser:
         "--images",
         action=argparse.BooleanOptionalAction,
         default=False,
-        help="also read the pictures in PDF, Word and PowerPoint files and compare them with the text; "
+        help="also read the pictures and compare them with the text; "
         "costs one small call each, and only works with Claude so far",
     )
     p.add_argument(
@@ -245,6 +256,17 @@ def _reading(a: argparse.Namespace) -> tuple[int, tuple[str | None, ...]]:
     return max(2000, size), readers
 
 
+def _no_images(a: argparse.Namespace) -> str:
+    """Why --images cannot be used with this backend and model. Empty if it can."""
+    if chosen(a.backend) in SEES:
+        return ""
+    can = reads_images(a.model)
+    if can is False:
+        return f"--images cannot be used with {a.model}, which does not read images"
+    but = f"; {a.model} can read images, but docsistent cannot send them to it yet" if can else ""
+    return f"--images does not work with --backend {chosen(a.backend)} yet, only with Claude (api and cli){but}"
+
+
 def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
     out = [f"{len(d.text):>12,}  {d.name}" for d in docs]
     out.append(f"{sum(len(d.text) for d in docs):>12,}  characters in {len(docs)} documents")
@@ -268,9 +290,11 @@ def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
         send = pictures.distinct(found)
         pictured = len(send)
         out.append(
-            f"Pictures: {len(send)} small calls. {len(found)} found in {len(able)} PDF, Word and PowerPoint files, "
-            f"{sum(bool(p.why_not) for p in found)} of them left out."
+            f"Pictures: {len(send)} small calls. {len(found)} found in {len(able)} documents, "
+            f"{sum(bool(p.why_not) and not p.statements for p in found)} of them left out."
         )
+        if why := _no_images(a):
+            out.append(why)
         if len(send) > a.max_images:
             out.append(f"That is over the limit of {a.max_images}. Accept it with --max-images {len(send)}.")
     if calls > a.max_batches:
@@ -400,8 +424,8 @@ def _run(a: argparse.Namespace) -> int:
             for w in missing:
                 log(f"warning: {w}")
             return 0
-        if a.images and a.mode != "links" and chosen(a.backend) not in SEES:
-            raise LLMError(f"--images does not work with --backend {chosen(a.backend)} yet, only with Claude")
+        if a.images and a.mode != "links" and (why := _no_images(a)):
+            raise LLMError(why)
         if a.mode == "links":
             res = Result(docs, links=check_links(docs), links_only=True)
         else:

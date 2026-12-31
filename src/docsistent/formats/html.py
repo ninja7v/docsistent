@@ -45,8 +45,12 @@ def _mark_lines(soup: BeautifulSoup) -> None:
         line += node.count("\n")
 
 
-def _describe_images(soup: BeautifulSoup) -> None:
-    """Replace pictures by Markdown images, so that their description and any text in a diagram are read."""
+def _describe_images(soup: BeautifulSoup) -> dict[str, str]:
+    """Replace pictures by Markdown images, so that their description and any text in a diagram are read.
+
+    Returns those that are in the page itself.
+    """
+    inline = {}
 
     def put(tag, text, target):
         text = re.sub(r"\s+", " ", text).strip().replace("[", "(").replace("]", ")")
@@ -63,11 +67,12 @@ def _describe_images(soup: BeautifulSoup) -> None:
         if tag.get("alt") == "" or not src:  # an empty description marks decoration
             tag.decompose()
         else:
-            put(
-                tag,
-                tag.get("alt", ""),
-                "inline-image" if src.startswith("data:") else re.sub(r"\s", "%20", src.strip()),
-            )
+            target = re.sub(r"\s", "%20", src.strip())
+            if src.startswith("data:"):
+                target = f"inline-image-{len(inline) + 1}"
+                inline[target] = src
+            put(tag, tag.get("alt", ""), target)
+    return inline
 
 
 def convert(html: str) -> Content:
@@ -78,7 +83,7 @@ def convert(html: str) -> Content:
         tag.decompose()
     for tag in soup.select("a.headerlink, a.anchor"):
         tag.decompose()
-    _describe_images(soup)
+    inline = _describe_images(soup)
 
     def size(c):
         return len(re.sub(r"\ue000\d+\ue001", "", c.get_text(strip=True)))
@@ -101,7 +106,7 @@ def convert(html: str) -> Content:
         if x or (lines and lines[-1]):
             lines.append(x)
             linemap.append(last)
-    return Content(lines, MARKDOWN, links, linemap)
+    return Content(lines, MARKDOWN, links, linemap, inline=inline)
 
 
 HTML = Html()

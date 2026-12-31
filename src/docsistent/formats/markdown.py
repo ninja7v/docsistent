@@ -33,9 +33,17 @@ class Markdown(Format):
         return sorted(found, key=lambda h: h[0])
 
     def images(self, lines):
+        named = {}
+        for _, line in self._prose(lines):
+            if m := re.match(r" {0,3}\[([^\]]+)\]:\s*(?:<([^>]+)>|(\S+))", line):
+                named.setdefault(m[1].strip().lower(), m[2] or m[3])
         for i, line in self._prose(lines):
             line = re.sub(r"`[^`]*`", "", line)
-            hits = [a or b for a, b in re.findall(r"!\[(?:[^\[\]]|\[[^\]]*\])*\](?:\(<?([^)\s>]+)|\[([^\]]+)\])", line)]
+            address = r"\(\s*(?:<([^>]+)>|((?:[^()\s]|\([^()\s]*\))+))|\[([^\]]*)\]"
+            hits = []
+            for text, a, b, name in re.findall(rf"!\[((?:[^\[\]]|\[[^\]]*\])*)\](?:{address})", line):
+                name = (name or text).strip()
+                hits.append(a or b or named.get(name.lower(), name))
             tail = " ".join([line, *lines[i + 1 : i + 8]])  # a tag can span several lines
             for m in re.finditer(r"<img\b[^>]*", tail, re.IGNORECASE):
                 src = re.search(r"""\ssrc=["'{]*([^"'\s>}]+)""", m[0])

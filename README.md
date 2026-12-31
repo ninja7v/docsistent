@@ -161,7 +161,7 @@ Other file types are refused.
 | `--second-reader MODEL` | Another model of the same provider that also reads everything, because two models miss different things. `none` switches it off. Only the default Claude model has one by default. |
 | `--check-urls` | Also requests the web addresses that local files link to. Only the answers 404 and 410 count as broken; other failures are mentioned on the terminal. |
 | `--accept-cost` | Allows a large check with an API key: over 1,000,000 characters to read, it is refused until you agree, because the owner of the key pays for it. Not accepted from `pyproject.toml`. |
-| `--images` | Also reads the pictures in PDF, Word and PowerPoint files, see [below](#comparing-pictures-with-the-text). |
+| `--images` | Also reads the pictures, see [below](#comparing-pictures-with-the-text). |
 | `--baseline FILE` | Hides the findings accepted in this file, see [below](#accepting-findings). |
 | `--max-calls N` | Stops after N model calls of any size, not counting cached answers. Useful with `--mode deep`, whose number of calls is not known in advance. The same command then continues where it stopped. |
 | `--max-cost USD` | Starts no more model calls once they have cost this much at API list prices. Calls that are already running still finish, so the total can end somewhat higher. Only with Claude Code, because the others do not tell the price; use `--max-calls` there. `none` switches off a limit from `pyproject.toml`. |
@@ -175,7 +175,8 @@ Failed parts are listed as warnings in every format, including suspicions that c
 ### Comparing pictures with the text
 
 With `--images`, docsistent also reads charts, diagrams, technical drawings, screenshots, maps and photos, and reports where they contradict the text or each other.
-This is new and works for PDF, Word (.docx) and PowerPoint (.pptx) files, with Claude.
+This is new and only works with Claude so far: docsistent does not send pictures to other providers yet, and stops before any call if you ask for it.
+It covers PDF, Word (.docx) and PowerPoint (.pptx) files, and pictures that Markdown, HTML and other text files link to.
 
 ```sh
 docsistent manuals/ --images --dry-run   # free: how many pictures would be read
@@ -191,6 +192,9 @@ docsistent manuals/ --images
 Diagrams made of shapes in Word and PowerPoint need no model: which boxes an arrow connects is taken from the file.
 Often only positions are stored, so an arrow counts if its ends clearly touch two shapes, or point at them from close by. Lines that branch, as in organisation charts, are followed if all of their ends are clear.
 Other lines are listed as "not checked", except those that look like mere rules.
+
+Pictures that a text file links to are read if they are in the same Git repository, or without one in the checked folder, so that a document from somebody else cannot send your private pictures to the AI provider.
+Pictures on the web are only downloaded for pages that you check on the web. Of SVG drawings, the texts are compared, which needs no model, but not what the lines connect.
 
 Each picture costs one small call, in our tests $0.02 to $0.03 at list price with the second look. More than 50 are refused until you accept them with `--max-images N`.
 What was left out or could not be read stays listed as "not checked".
@@ -528,7 +532,7 @@ It also found mistakes in the original texts, for example:
 <summary><b>Smaller limits</b></summary>
 
 - With `--images`, these are not found: old Word diagrams (.docx files in the format of Word 2007) and SmartArt, of which at most the texts are read, in PowerPoint what comes from the layout, such as images and the places of titles,
-  and in PDF files drawings that are very small or look like a table. EMF and WMF images are listed, but cannot be read.
+  in AsciiDoc and LaTeX pictures whose folder is set elsewhere (`imagesdir`, `\graphicspath`), and in PDF files drawings that are very small or look like a table. EMF and WMF images are listed, but cannot be read.
 - An accepted finding between two pictures hides later findings between the same two, as a model words what it sees differently each time.
 - Without `--images`, drawings in a PDF that are not image files are not listed as skipped.
 - A scanned PDF must go through text recognition (OCR) first.
