@@ -9,13 +9,21 @@ Here it reads the documentation of [Redis](https://redis.io/), a popular databas
 
 ```
 ❌ CONTRADICTION [🟠 medium] Default Sentinel TCP port given as both 26379 and 26739
-  📄 sentinel.md:77  "Sentinels by default run **listening for connections to TCP port 26379**"
-  📄 sentinel.md:602  "By default Sentinel runs using TCP port 26739"
+  📄 sentinel.md:77
+      75 | However **it is mandatory** to use a configuration file when running Sentinel, as this file ...
+    > 77 | Sentinels by default run **listening for connections to TCP port 26379**, so
+         | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      78 | for Sentinels to work, port 26379 of your servers **must be open** to receive
+  📄 sentinel.md:602
+      600 | notifications, and change the Sentinel configuration at run time.
+    > 602 | By default Sentinel runs using TCP port 26739 (note that 6379 is the normal
+          | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      603 | Redis port). Sentinels accept commands using the Redis protocol, so you can
   ...
   ✅ Basis: found by reading; supported by the solver: as translated, the statements conflict
 ```
 
-Every finding quotes the exact lines, so you can check it yourself.
+Every finding shows the exact lines and what surrounds them, so you can check it yourself.
 
 ![How docsistent works, in order: 1 load, 2 read, 3 merge, 4 judge, 5 prove, 6 report](https://raw.githubusercontent.com/ninja7v/docsistent/main/docs/workflow.svg)
 
@@ -65,6 +73,8 @@ The coding tools use the login you already have, so there is no key to set up.
 | 🔗 `BROKEN LINK` | The link goes nowhere. |
 
 The severity, 🔴 `high`, 🟠 `medium` or 🟡 `low`, says how much a reader would suffer from it.
+`>` marks the lines that the finding is about, and `^^^^` the words that conflict, unless it is the whole text of those lines.
+The other lines are the nearest ones with text.
 The last line, `Basis`, says whether the solver supports the finding (✅) or you should look closer (👀).
 Without that support a finding can still be right, so read the quotes and decide.
 

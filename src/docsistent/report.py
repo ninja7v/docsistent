@@ -90,7 +90,9 @@ def text(r: Result, verbose: bool = False) -> str:
         verdict, severity = icons(f)
         out.append(f"{verdict} {f.verdict.upper()} [{severity} {f.severity}] {f.title}")
         for e in f.evidence:
-            out.append(f'  📄 {r.place(e.doc, e.line)}  "{" ".join(e.quote.split())}"')
+            quote = "" if e.excerpt else f'  "{" ".join(e.quote.split())}"'
+            out.append(f"  📄 {r.place(e.doc, e.line)}{quote}")
+            out += [f"    {x}" for x in e.excerpt]
             if verbose:
                 out += [f"      {x}" for x in e.rules]
         out.append(f"  💬 {f.explanation}")
@@ -123,6 +125,12 @@ def text(r: Result, verbose: bool = False) -> str:
     return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", "\n".join(out))
 
 
+def fenced(lines: list[str]) -> list[str]:
+    """As a code block that nothing in the lines can end."""
+    fence = "`" * max(3, 1 + max((len(x) for x in re.findall("`+", "\n".join(lines))), default=0))
+    return [f"{fence}text", *lines, fence]
+
+
 def markdown(r: Result, verbose: bool = False) -> str:
     out = ["# Documentation consistency report", "", f"{summary_icon(r)} {summary(r)}.", ""]
     out += [] if r.links_only else [f"_{caveat(r)}_", ""]
@@ -132,9 +140,12 @@ def markdown(r: Result, verbose: bool = False) -> str:
         out += [f"## {i}. {f.title}", ""]
         out += [f"{verdict} **{f.verdict.capitalize()}**, {severity} {f.severity} severity", ""]
         for e in f.evidence:
-            quote = " ".join(e.quote.split()).replace("`", "'")
-            out.append(f'- 📄 `{r.place(e.doc, e.line)}`: "{quote}"')
-        out += ["", f"💬 {f.explanation}", ""]
+            if e.excerpt:
+                out += [f"📄 `{r.place(e.doc, e.line)}`", "", *fenced(e.excerpt), ""]
+            else:
+                quote = " ".join(e.quote.split()).replace("`", "'")
+                out += [f'📄 `{r.place(e.doc, e.line)}`: "{quote}"', ""]
+        out += [f"💬 {f.explanation}", ""]
         if f.scenario:
             out += ["🔎 Example case: " + ", ".join(f"`{k} = {v}`" for k, v in f.scenario.items()), ""]
         out += [f"🔧 **Fix:** {f.suggestion}", "", f"{basis_icon(f)} **Basis:** {basis(f)}", ""]
@@ -161,6 +172,8 @@ def markdown(r: Result, verbose: bool = False) -> str:
 def _plain(f: Finding) -> dict:
     d = asdict(f)
     d["sources"] = sorted(f.sources)
+    for e in d["evidence"]:
+        del e["excerpt"]  # made of the documents, for people
     return d
 
 

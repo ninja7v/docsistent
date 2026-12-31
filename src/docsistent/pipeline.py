@@ -14,6 +14,7 @@ from dataclasses import dataclass, field, replace
 
 from . import prompts as P
 from .document import LONG_LINE, Chunk, Doc, chunk, locate, nearest, width, wrapped
+from .excerpt import excerpt
 from .links import BrokenLink, check_links
 from .llm import LLMError, Unavailable
 from .logic import Conflict, Rule, RuleError, Theory, Var
@@ -48,6 +49,7 @@ class Evidence:
     quote: str
     rules: list[str] = field(default_factory=list)
     proved: bool = False  # part of the conflict the solver confirmed
+    excerpt: list[str] = field(default_factory=list)  # the quote marked in its lines, for the reports for people
 
 
 @dataclass
@@ -174,9 +176,7 @@ class Checker:
             key=lambda f: (VERDICTS.get(f.verdict, 3), SEVERITIES[f.severity], f.evidence[0].doc, f.evidence[0].line)
         )
         for f in judged + unjudged:
-            f.evidence = [
-                replace(e, line=self._source(e.doc, e.line), end=self._source(e.doc, e.end)) for e in f.evidence
-            ]
+            f.evidence = [self._shown(e, f) for e in f.evidence]
         res.claims = [replace(c, line=self._source(c.doc, c.line), end=self._source(c.doc, c.end)) for c in res.claims]
         for f in unjudged:
             places = ", ".join(res.place(e.doc, e.line) for e in f.evidence)
@@ -184,6 +184,12 @@ class Checker:
         res.findings = [f for f in judged if f.verdict != "fine"]
         res.dismissed = [f for f in judged if f.verdict == "fine"]
         return res
+
+    def _shown(self, e: Evidence, f: Finding) -> Evidence:
+        """As the reports need it: with its excerpt, and its place in the original file."""
+        others = {n for x in f.evidence if x.doc == e.doc for n in range(x.line, x.end + 1)}
+        lines = excerpt(self.by_name[e.doc], e.line, e.end, e.quote, others)
+        return replace(e, line=self._source(e.doc, e.line), end=self._source(e.doc, e.end), excerpt=lines)
 
     def _source(self, doc: str, line: int) -> int:
         """Converted pages are read by converted line but reported by the line in the original file."""
