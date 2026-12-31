@@ -29,7 +29,7 @@ jobs:
           code=true  # also when there is nothing to compare with, as on a first push
           if git fetch -q --depth=1 origin "$BASE" && files=$(git diff --name-only FETCH_HEAD HEAD); then
             echo "$files"
-            grep -qE '^(src|tests)/|^bench/.*\.py$|^(pyproject\.toml|uv\.lock|\.github/workflows/test\.yml)$' <<< "$files" || code=false
+            grep -qE '^(src|tests)/|^bench/.*\.(py|json)$|^(pyproject\.toml|uv\.lock|\.github/workflows/test\.yml)$' <<< "$files" || code=false
           fi
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
   test:

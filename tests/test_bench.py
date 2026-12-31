@@ -1,12 +1,14 @@
 """The benchmark scripts must not turn failed calls into good scores."""
 
 import importlib.util
+import re
 from pathlib import Path
 
 import pytest
 from test_pipeline import Fake
 
 from docsistent import prompts as P
+from docsistent.errors import LLMError
 
 
 def script(name):
@@ -23,3 +25,49 @@ def test_proof_check_stops_when_calls_fail():
 
 def test_every_set_in_the_readme_exists():
     assert {"httpx", "redis", "big"} <= set(script("bench").SETS)
+
+
+def test_labels_of_the_corrections_are_complete():
+    fixes = script("labelled").FIXES
+    assert len({f["id"] for f in fixes}) == len(fixes) >= 17
+    for f in fixes:
+        assert all(re.fullmatch("[0-9a-f]{40}", f[when]) for when in ("before", "after")) and f["before"] != f["after"]
+        assert f["files"] and len(f["sides"]) == 2 and all(side["before"] for side in f["sides"]), f["id"]
+
+
+def test_a_contradiction_counts_only_with_both_sides():
+    cites = script("labelled").cites
+    f = {"evidence": [{"doc": "a.md", "line": 4, "end": 5}, {"doc": "b.md", "line": 9, "end": 9}]}
+    assert cites(f, [("a.md", 5)]) and cites(f, [("x.md", 1), ("b.md", 9)])
+    assert cites(f, [("a.md", 6)]) and not cites(f, [("a.md", 7)])  # the next line can hold the other half
+    assert not cites(f, [("b.md", 5)]) and not cites(f, [])
+
+
+def test_articles_are_split_into_sentences():
+    text = 'One is 3.5 km. Two!\n\n"Three" is e.g. small. Four'
+    assert script("labelled").sentences(text) == ["One is 3.5 km.", "Two!", '"Three" is e.g. small.', "Four"]
+
+
+def test_saved_answers_never_lead_to_a_paid_call(tmp_path, monkeypatch):
+    labelled = script("labelled")
+    monkeypatch.setattr(labelled, "WORK", tmp_path)
+    monkeypatch.setattr("docsistent.safe.shutil.which", lambda name: "claude")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    with pytest.raises(LLMError, match="limit of 0"):
+        labelled.model(saved=True).ask("s", "p", {"type": "string"})
+    asked = []
+    monkeypatch.setattr(labelled.cli, "main", asked.append)
+    with pytest.raises(SystemExit):
+        labelled.report("before", True, ["--backend", "codex", "--max-calls", "9"])
+    assert asked[0][-2:] == ["--max-calls", "0"]  # the last one counts
+
+
+def test_options_that_would_be_ignored_are_refused(tmp_path, monkeypatch):
+    labelled = script("labelled")
+    monkeypatch.setattr(labelled, "REAL", tmp_path)
+    (tmp_path / "articles.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(labelled.sys, "argv", ["labelled.py", "after", "--backend", "codex"])
+    monkeypatch.setattr(labelled.sys.stdout, "reconfigure", lambda **k: None, raising=False)
+    with pytest.raises(SystemExit, match="no options"):
+        labelled.main()

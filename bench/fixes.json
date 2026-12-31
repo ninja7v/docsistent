@@ -1,0 +1,482 @@
+[
+ {
+  "id": "acme",
+  "repo": "springeye/opentunnel-go",
+  "before": "c082cc72a5018d87d035e0695f539f275780bb78",
+  "after": "fb1bbc200666e7a1ff48966a8b039496d350e6c8",
+  "files": [
+   "README.md"
+  ],
+  "sides": [
+   {
+    "before": [
+     "no ACME issuer yet"
+    ],
+    "after": [
+     "ACME issuance (`ISSUER=acme`, RFC 8555 with"
+    ]
+   },
+   {
+    "before": [
+     "With `ISSUER=acme` the server issues"
+    ],
+    "after": [
+     "With `ISSUER=acme` the server issues"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "failed-fetch",
+  "repo": "SamAlpha1/Pull-Request-Auditor",
+  "before": "7608a7d1dc9337d5cc03f07836dca3bf0c307c83",
+  "after": "cff222382e926ede80b2ccbf345d8d5b5ea8e636",
+  "files": [
+   "docs/docs/usage-guide/configuration_options.md"
+  ],
+  "sides": [
+   {
+    "before": [
+     "the request is logged and PR-Agent continues"
+    ],
+    "after": []
+   },
+   {
+    "before": [
+     "an external source that cannot be loaded"
+    ],
+    "after": [
+     "an external source that cannot be loaded"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "document-count",
+  "repo": "builtbybayn/hack-26",
+  "before": "5076490ee9e60ae99bc6793777afc1f297680215",
+  "after": "64bc5c4c7d889ad0d739a9b7ecb84b5d7f01f6e3",
+  "files": [
+   "docs/ARCHITECTURE.md",
+   "docs/DECISIONS.md"
+  ],
+  "sides": [
+   {
+    "before": [
+     "Critical review compares two stored documents",
+     "Gemini proposes claim comparisons from two documents"
+    ],
+    "after": [
+     "Critical review compares two to four",
+     "Gemini proposes claim comparisons from two to four"
+    ]
+   },
+   {
+    "before": [
+     "`POST /api/contradictions` accepts two to four"
+    ],
+    "after": [
+     "`POST /api/contradictions` accepts two to four"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "open-project",
+  "repo": "Bee-ruche/lieroBee",
+  "before": "d55ebe9a95c36fc5beca5011e38a26dc098cce10",
+  "after": "6be4d7cfa440abb88b7cf9ec53c93053c21cf513",
+  "files": [
+   "README.md"
+  ],
+  "sides": [
+   {
+    "before": [
+     "open by invitation while"
+    ],
+    "after": []
+   },
+   {
+    "before": [
+     "it is not open to contributions yet"
+    ],
+    "after": [
+     "it is not open to contributions yet"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "environment",
+  "repo": "KilimcininKorOglu/x-rest-api",
+  "before": "c16cf5e4acca8d7bb39233c2eff9067fbce78ef1",
+  "after": "ca5b13a0465f2d1713d73dab20fc035346e3ef1a",
+  "files": [
+   "README.md"
+  ],
+  "sides": [
+   {
+    "before": [
+     "Only the listen port comes"
+    ],
+    "after": [
+     "Only the listen port and the SQLite"
+    ]
+   },
+   {
+    "before": [
+     "| `DB_PATH` |",
+     "PORT / DB_PATH only"
+    ],
+    "after": [
+     "| `DB_PATH` |",
+     "PORT / DB_PATH only"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "not-built",
+  "repo": "open-devops-agent/open-devops-agent",
+  "before": "1244bd8d8326acb03c9327f4cd31c416d481b8c5",
+  "after": "0e11e833be11f1a50a156aa323853f3b0ff57188",
+  "files": [
+   "README.md"
+  ],
+  "sides": [
+   {
+    "before": [
+     "**Rate limiting on all endpoints**",
+     "**IP whitelisting**",
+     "there is **no** role model"
+    ],
+    "after": [
+     "**Off by default.** Credential",
+     "**Roles are token-based"
+    ]
+   },
+   {
+    "before": [
+     "Optional API rate limiting",
+     "Product RBAC roles on management API",
+     "Optional IP allowlist"
+    ],
+    "after": [
+     "Optional API rate limiting",
+     "Product RBAC roles on management API",
+     "Optional IP allowlist"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "python-version",
+  "repo": "odak-analysis/odak-edge",
+  "before": "cb37198423464bfedef4aa463c57523ff0632bd7",
+  "after": "700d95b52fb9832f66b624ba689c81961ef8e83a",
+  "files": [
+   "README.md"
+  ],
+  "sides": [
+   {
+    "before": [
+     "Python 3.11 or newer is required"
+    ],
+    "after": []
+   },
+   {
+    "before": [
+     "The project uses **Python 3.13**"
+    ],
+    "after": [
+     "The project uses **Python 3.13**"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "shrinking",
+  "repo": "NotBlack777/Icy-Companion-App",
+  "before": "660e1eae52a45bdcc373bc49fff5a1323e22c262",
+  "after": "d9a9ab90935214fd779900a00aadde1c0d2e354c",
+  "files": [
+   "README.md"
+  ],
+  "sides": [
+   {
+    "before": [
+     "R8 is disabled for Hub's release build"
+    ],
+    "after": [
+     "R8 runs on Hub's release build"
+    ]
+   },
+   {
+    "before": [
+     "runs R8 and resource shrinking"
+    ],
+    "after": [
+     "runs R8 and resource shrinking"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "hypotheses",
+  "repo": "Djenni23/compression-robust-localization",
+  "before": "f382dfc2bdd31c633a70a82557f1118c2d794f60",
+  "after": "f60c0dea23450a9cbbf3f04556cf6d3c745d6678",
+  "files": [
+   "README.md"
+  ],
+  "sides": [
+   {
+    "before": [
+     "Neither hypothesis has been tested yet"
+    ],
+    "after": [
+     "Both hypotheses have been tested. **H1"
+    ]
+   },
+   {
+    "before": [
+     "**Both hypotheses have been tested.** H1",
+     "| H1: degradation under compression |",
+     "| H2: codec augmentation recovers it |"
+    ],
+    "after": [
+     "**Both hypotheses have been tested.** H1",
+     "| H1: degradation under compression |",
+     "| H2: codec augmentation recovers it |"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "write-protect",
+  "repo": "chromium-full-mirror/chromiumos_platform_ec",
+  "before": "6c6a4b2c5e5089dad20a37c527f708b883642462",
+  "after": "1f6ad375689cf27efbe2919009ac90430edbd768",
+  "files": [
+   "docs/fingerprint/fingerprint.md"
+  ],
+  "sides": [
+   {
+    "before": [
+     "*both* HW and SW write protect"
+    ],
+    "after": [
+     "write-protected (`RO_NOW` is clear"
+    ]
+   },
+   {
+    "before": [
+     "only the RW portion of the firmware can be updated"
+    ],
+    "after": [
+     "only the RW portion of the firmware can be updated"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "conflict-policy",
+  "repo": "al-bashkir/rustow",
+  "before": "daffa80cc2f8896a81bc7bed810fcb87091ab96e",
+  "after": "e72d716c71cccf5b3e458169596fd4464da5183f",
+  "files": [
+   "README.md"
+  ],
+  "sides": [
+   {
+    "before": [
+     "By default rustow changes nothing when any item"
+    ],
+    "after": [
+     "By default rustow leaves each item"
+    ]
+   },
+   {
+    "before": [
+     "Leave each conflict and deploy the rest by default"
+    ],
+    "after": [
+     "Leave each conflict and deploy the rest by default"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "docker-port",
+  "repo": "NiloufarPadkan/petzi-backend",
+  "before": "617e26f15c316b10cc9848b2d689a9f56b69a4f0",
+  "after": "950d03871f40c8ee7a04947a534afad4c6a9d994",
+  "files": [
+   "README.md"
+  ],
+  "sides": [
+   {
+    "before": [
+     "With Docker: `http://localhost:4000`"
+    ],
+    "after": [
+     "Must use the same host port"
+    ]
+   },
+   {
+    "before": [
+     "API base URL: `http://localhost:3000"
+    ],
+    "after": [
+     "API base URL: `http://localhost:3000"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "unknown-function",
+  "repo": "ebuks-bot/soroban-budget-assert",
+  "before": "ecd0d5185254921925fbeba9a1fd947f49275610",
+  "after": "e786b2f71815efcb190c4c2a45f029fdb14333e5",
+  "files": [
+   "docs/src/reference.md"
+  ],
+  "sides": [
+   {
+    "before": [
+     "is **silently ignored** — no warning",
+     "is **ignored silently** (see"
+    ],
+    "after": [
+     "aborts the run during `budget.toml` validation",
+     "aborts the run during validation with a"
+    ]
+   },
+   {
+    "before": [
+     "loudly instead of silently ignoring mistakes",
+     "the available functions (with a closest-match suggestion)"
+    ],
+    "after": [
+     "loudly instead of silently ignoring mistakes",
+     "the available functions (with a closest-match suggestion)"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "milestone",
+  "repo": "hanku4u/pydantic-rag-agent",
+  "before": "c06582924b38f37ba1749b3cccb3ab03e924c65f",
+  "after": "5577b799694d32fd6e995027ab6676a5919cd72b",
+  "files": [
+   "docs/features/README.md"
+  ],
+  "sides": [
+   {
+    "before": [
+     "FND-2 is partially landed"
+    ],
+    "after": [
+     "M0 is closed:"
+    ]
+   },
+   {
+    "before": [
+     "| M0 Foundation |"
+    ],
+    "after": [
+     "| M0 Foundation |"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "sent-twice",
+  "repo": "Ansonrock777/LendLoop",
+  "before": "c84416c9a84c8e73613963cc0f7e7e31ff8b4d38",
+  "after": "a66497a3ef11aac41f60efb38cb25258e1532d87",
+  "files": [
+   "DOCUMENTATION.md",
+   "README.md"
+  ],
+  "sides": [
+   {
+    "before": [
+     "Nothing is lost or sent twice"
+    ],
+    "after": [
+     "Events already recorded as sent"
+    ]
+   },
+   {
+    "before": [
+     "rather than \"never a duplicate\""
+    ],
+    "after": [
+     "rather than \"never a duplicate\""
+    ]
+   }
+  ]
+ },
+ {
+  "id": "castings",
+  "repo": "preetham2005-APEX/vyracity-X-transformers",
+  "before": "f139396123103b2220223655d378ca01cc47bd7c",
+  "after": "7c841d0daf01aafd5a2f911297c4ddec905486e8",
+  "files": [
+   "Docs/SURFACE_CONVENTION.md"
+  ],
+  "sides": [
+   {
+    "before": [
+     "now exists, so those can move"
+    ],
+    "after": [
+     "they still should not move to it"
+    ]
+   },
+   {
+    "before": [
+     "flush castings must NOT become"
+    ],
+    "after": [
+     "flush castings must NOT become"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "kernel",
+  "repo": "adrian-mason/wperf",
+  "before": "cdb57687df0f70325268505c365ddc3eb295dc8e",
+  "after": "2cf98b8f31d07c1530bd7943fe85d1fc49f57e48",
+  "files": [
+   "docs/decisions/ADR-003.md",
+   "docs/design/final-design.md"
+  ],
+  "sides": [
+   {
+    "before": [
+     "**Recommended minimum:** Linux 5.4",
+     "**Best-effort support:** Linux 4.18",
+     "5.4 recommended, 4.18 best-effort |"
+    ],
+    "after": [
+     "**Phase 1 minimum supported (2026-04-04",
+     "| Phase 1: Rocky 8.9"
+    ]
+   },
+   {
+    "before": [
+     "BTF is a hard requirement. Minimum supported kernel",
+     "**Phase 1: refuse to run"
+    ],
+    "after": [
+     "BTF is a hard requirement. Minimum supported kernel",
+     "**Phase 1: refuse to run"
+    ]
+   }
+  ]
+ }
+]

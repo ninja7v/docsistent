@@ -351,6 +351,29 @@ So reading finds, and the solver confirms.
 
 ## How well it works
 
+### On mistakes that were not made for it
+
+`bench/labelled.py` uses contradictions found by others, so that the author of the tool does not mark his own work.
+One full run with the default models, in December 2026:
+
+| Documents | Result | List price |
+|---|---|---|
+| Documentation of 17 projects, just **before** the maintainers corrected a contradiction in it | 17 of 17 found, 16 with support from the solver | $5.06 |
+| The same **after** the correction, for the 14 where the statement was not just deleted | 0 of 14 still reported (only suspicions about the corrected places were judged) | $1.95 |
+| 25 Wikipedia articles with a contradiction that people verified ([ContraDoc](https://github.com/ddhruvkr/CONTRADOC)) | 24 of 25 found | $3.45, both rows together |
+| 25 Wikipedia articles without a known one | 7 got a finding, all of them real inconsistencies in the text | |
+
+Read these numbers with care too:
+
+- The sets are small and the runs were not repeated: 17 of 17 is compatible with missing one in six.
+- Maintainers correct what somebody noticed, so harder contradictions are missing from the first set.
+  Most of its projects are young, and some corrections may have been found with an AI.
+- One label was corrected after the first run: the finding was right, but quoted another line than the label.
+- Whether the 7 findings and the other 30 in the first set are real was only checked by reading them, with an AI, not by independent people.
+- The models may have seen these texts in training.
+
+### On planted mistakes
+
 `bench/bench.py` plants errors and decoys (statements that only look contradictory) in real documentation.
 These are full checks with Claude Opus 5.6, **made before a second model read along**; they have not been repeated since.
 
@@ -417,7 +440,8 @@ It also found mistakes in the original texts, for example:
 - An empty report is not a proof.
   Conflicts can be missed.
 - "Supported by the solver" is supporting evidence, not proof: it means the statements conflict *as translated*.
-  Given 12 pairs of compatible statements, the solver wrongly confirmed 3 (`bench/proof_check.py`), for instance by losing "before version 0.8".
+  Given 12 pairs of compatible statements that were chosen to be difficult, the solver wrongly confirmed 3 (`bench/proof_check.py`), for instance by losing "before version 0.8".
+  Given 14 pairs from real documentation, it confirmed none (`bench/labelled.py proof`).
   The judge is what filters these.
 - It checks documents against each other, not against the code.
   Consistent documentation can still be false.
@@ -452,6 +476,7 @@ uv run ruff format                             # format the code
 uv run ruff check --fix                        # find mistakes, fix the simple ones
 sh bench/fetch.sh                              # download the benchmark documents
 uv run python bench/recall.py huge 200000      # does the search find related excerpts? Free, needs saved answers
+uv run python bench/labelled.py fetch          # then before, after, articles or proof instead of fetch; these cost money
 uv run python bench/bench.py redis             # or httpx, big, huge; see the table for the cost, add --backend for another model
 ```
 
