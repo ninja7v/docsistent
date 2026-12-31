@@ -437,7 +437,7 @@ def test_second_translation_must_confirm_the_same_statements():
     assert Checker(Fake())._finding(group, x, conflict, [r.rule for r in x.rules]).proved
 
 
-def test_unjudged_suspicion_is_named_in_the_warnings():
+def test_unjudged_suspicions_are_listed():
     class NoJudge(Fake):
         def ask(self, system, prompt, *a, **k):
             if system == P.JUDGE and "differ" in prompt:
@@ -445,7 +445,42 @@ def test_unjudged_suspicion_is_named_in_the_warnings():
             return super().ask(system, prompt, *a, **k)
 
     res = Checker(NoJudge()).run(DOCS)
-    assert any("a.md:2, b.md:2" in w for w in res.warnings)
+    assert [[e.doc for e in f.evidence] for f in res.unjudged] == [["a.md", "b.md"]] and res.warnings
+    for fmt in ("text", "md", "json", "sarif"):
+        out = FORMATS[fmt](res)
+        assert "not_judged" in out or "ot judged" in out
+        assert res.unjudged[0].reason in out
+
+
+@pytest.mark.parametrize("mode", ["standard", "deep"])
+def test_a_limit_after_reading_does_not_lose_what_was_found(mode):
+    class Stopped(Fake):
+        def ask(self, system, *a, **k):
+            if system != P.READ:
+                raise Unavailable("your key was refused")
+            return super().ask(system, *a, **k)
+
+    res = Checker(Stopped(), mode).run(DOCS)
+    assert res.stopped and res.unjudged and not res.findings
+    assert any("your key was refused" in w for w in res.warnings)
+
+
+def test_a_large_check_with_a_key_needs_the_consent_of_its_owner(monkeypatch):
+    docs = [Doc("a.md", ["The limit is 5."] * 30)]
+    asked = Fake()
+    monkeypatch.setattr("docsistent.pipeline.BILLED_CHARS", 100)
+    with pytest.raises(TooLarge, match=r"owner of OPENAI_API_KEY.*--accept-cost"):
+        Checker(asked, billed="OPENAI_API_KEY").run(docs)
+    assert asked.seen == []
+    Checker(asked).run(docs)
+    assert asked.seen
+
+
+def test_a_long_report_starts_with_an_overview():
+    finding = Finding(ev(1, 2), {"reader"}, "x", verdict="gap", severity="low", title="A | B")
+    assert "| Finding |" not in FORMATS["md"](Result([], findings=[finding] * 10))
+    out = FORMATS["md"](Result([], findings=[finding] * 11))
+    assert "| 11 " in out and r"A \| B" in out and out.index("| 11 ") < out.index("## 1.")
 
 
 def test_solver_gap_does_not_confirm_a_contradiction():

@@ -5,8 +5,9 @@ import pytest
 from test_pipeline import Fake
 
 import docsistent.cli as cli
-from docsistent import __version__
+from docsistent import __version__, chat
 from docsistent import prompts as P
+from docsistent.config import ConfigError, options
 from docsistent.llm import LLMError, Unavailable
 
 
@@ -170,3 +171,43 @@ def test_the_program_starts_without_a_user_folder(monkeypatch, platform):
     for name in ("LOCALAPPDATA", "XDG_CACHE_HOME"):
         monkeypatch.delenv(name, raising=False)
     assert cli.user_cache() is None and cli.parser().parse_args(["docs"])
+
+
+def test_a_failed_check_leaves_no_empty_report(run, tmp_path):
+    class NoQuota(Fake):
+        def ask(self, *a, **k):
+            raise Unavailable("usage limit")
+
+    assert run(NoQuota(), "-o", "r.md")[0] == 2 and not (tmp_path / "r.md").exists()
+    assert "ask them before" in run.err  # also read by programs that would try the next API key
+    (tmp_path / "r.md").write_text("old", encoding="utf-8")
+    assert run(NoQuota(), "-o", "r.md")[0] == 2 and (tmp_path / "r.md").read_text(encoding="utf-8") == "old"
+
+
+def test_a_check_that_was_stopped_still_gives_a_report(run, tmp_path):
+    class Stopped(Fake):
+        def ask(self, system, *a, **k):
+            if system == P.JUDGE:
+                raise Unavailable("usage limit")
+            return super().ask(system, *a, **k)
+
+    assert run(Stopped(), "-o", "r.md")[0] == 2
+    assert "not judged" in (tmp_path / "r.md").read_text(encoding="utf-8")
+    assert "report is incomplete" in run.err and "resume" in run.err
+
+
+def test_consent_to_a_bill_is_not_taken_from_a_shared_file(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[tool.docsistent]\naccept-cost = true", encoding="utf-8")
+    with pytest.raises(ConfigError, match="only on the command line"):
+        options(tmp_path / "pyproject.toml")
+
+
+def test_who_pays(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
+    monkeypatch.delenv("DOCSISTENT_API_KEY", raising=False)
+    for x in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        monkeypatch.delenv(x, raising=False)
+    names = ("api", "openai", "cli", "opencode", "ollama", "openai-compatible")
+    assert [chat.billed(x) for x in names] == ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "", "", "", ""]
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    assert chat.billed("cli") == "ANTHROPIC_API_KEY"

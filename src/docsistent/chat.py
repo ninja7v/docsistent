@@ -51,6 +51,15 @@ PROVIDERS = {
 }
 
 
+def billed(name: str) -> str:
+    """The variable with the key whose owner pays for the answers, if there is one."""
+    if name in ("api", "cli"):  # Claude Code prefers a key over the subscription, if there is one
+        keys = [x for x in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN") if os.environ.get(x)]
+        return keys[0] if keys else "ANTHROPIC_API_KEY" if name == "api" else ""
+    key = PROVIDERS[name].key if name in PROVIDERS else ""
+    return key if key and os.environ.get(key) else ""
+
+
 def check(name: str, model: str | None, base_url: str | None) -> None:
     p = PROVIDERS[name]
     if not (base_url or p.url):

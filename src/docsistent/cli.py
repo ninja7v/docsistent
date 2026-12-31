@@ -9,7 +9,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import __version__, pictures
+from . import __version__, chat, pictures
 from .baseline import Baseline, BaselineError
 from .config import ConfigError, options
 from .document import Doc, chunk
@@ -17,7 +17,7 @@ from .formats import SUFFIXES
 from .links import check_links, check_urls
 from .llm import BACKENDS, DEFAULT_MODEL, LLM, SECOND_READER, SEES, LLMError, Unavailable, chosen, reading_size
 from .load import LoadError, load
-from .pipeline import READ_CHARS, Checker, Result, TooLarge, chars
+from .pipeline import BILLED_CHARS, READ_CHARS, Checker, Result, TooLarge, chars
 from .report import FORMATS, is_report
 from .safe import clean
 
@@ -124,6 +124,12 @@ def parser() -> argparse.ArgumentParser:
         default=10,
         metavar="N",
         help="refuse to start if reading needs more large calls than this (default 10)",
+    )
+    p.add_argument(
+        "--accept-cost",
+        action="store_true",
+        help="allow a large check with an API key, which is billed to its owner; without this, more than "
+        f"{BILLED_CHARS:,} characters are refused",
     )
     p.add_argument(
         "--images",
@@ -272,6 +278,9 @@ def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
             f"That is over the limit of {a.max_batches}, so the check would be refused. "
             f"Accept it with --max-batches {calls}."
         )
+    key = chat.billed(chosen(a.backend, a.max_cost))
+    if key and sent > BILLED_CHARS and not a.accept_cost:
+        out.append(f"This is billed to the owner of {key}, so it needs --accept-cost. Ask, if that is not you.")
     limits = "--max-calls or --max-cost" if chosen(a.backend, a.max_cost) == "cli" else "--max-calls"
     out.append(
         "Judging and proving add smaller calls for every suspicion"
@@ -287,10 +296,13 @@ def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
     )
     claude = a.backend in ("auto", "api", "cli") and a.model in (None, DEFAULT_MODEL)
     if claude and readers == (None, SECOND_READER) and a.mode == "standard":
-        # Reading a million characters with both models cost $2.50. Judging and proving ten findings costs up to $1.
-        price = 1 + 0.13 * sent / 100_000 + 0.03 * pictured
+        # Reading a million characters with both models cost $2.50. Judging and proving a suspicion costs up to $0.10,
+        # and there were from 1.5 to 10 of them in 100,000 characters of manuals.
+        price = 0.13 * sent / 100_000 + 0.03 * pictured
+        size = sum(len(d.text) for d in docs) / 100_000
+        low, high = price + max(0.1, 0.1 * size), price + max(1, size)
         out.append(
-            f"Very rough cost: ${price:.2f} at API list prices, judging by a few measured runs. "
+            f"Very rough cost: ${low:.2f} to ${high:.2f} at API list prices, judging by a few measured runs. "
             "It depends on how much is found."
         )
     else:
@@ -312,6 +324,19 @@ def _overwrites(output: Path, docs: list[Doc], sources: list[str]) -> bool:
     return bool(content.strip()) and not is_report(content.decode("utf-8", "replace").replace("\r\n", "\n"))
 
 
+def _spent(llm: LLM, start: float) -> str:
+    spent = f", ${llm.cost:.2f} at API list prices" if llm.cost else ""
+    if any(llm.tokens):
+        spent = f", {llm.tokens[0]:,} tokens read and {llm.tokens[1]:,} written"
+    return f"{llm.calls} model calls, {llm.cached} from cache, {round(time.time() - start)} s{spent}"
+
+
+def _resume(a: argparse.Namespace) -> str:
+    """What to do when a limit is reached. Programs that run this read it too, and another backend is another bill."""
+    resume = "" if a.no_cache else "Finished answers are cached; run the same command again later to resume. "
+    return f"{resume}Another --backend starts anew and can be billed to somebody: ask them before you change it."
+
+
 def _run(a: argparse.Namespace) -> int:
     fail_on = a.fail_on or ("gap" if a.mode == "links" else "contradiction")
 
@@ -324,6 +349,15 @@ def _run(a: argparse.Namespace) -> int:
         print(OVERWRITE, file=sys.stderr)
         return 2
     missing: list[str] = []
+    created, llm = False, None
+
+    def failed(e) -> int:
+        """Without an empty report left behind, which would look like a result."""
+        print(clean(f"docsistent: error: {e}"), file=sys.stderr)
+        if created and not output.stat().st_size:
+            output.unlink()
+        return 2
+
     try:
         docs = load(a.sources, max(1, a.crawl), missing, log, a.exclude, a.gitignore)
         if output and _overwrites(output, docs, a.sources):
@@ -349,6 +383,7 @@ def _run(a: argparse.Namespace) -> int:
             a.baseline.open("a", encoding="utf-8").close()
         if a.output and not a.dry_run:
             a.output.parent.mkdir(parents=True, exist_ok=True)
+            created = not output.exists()
             a.output.open("a", encoding="utf-8").close()
     except OSError as e:
         print(f"docsistent: error: cannot write the output: {e}", file=sys.stderr)
@@ -386,6 +421,7 @@ def _run(a: argparse.Namespace) -> int:
                 readers,
                 a.compare,
                 max(1, a.max_images) * a.images,
+                "" if a.accept_cost else chat.billed(llm.backend),
             ).run(docs)
             res.stats |= {
                 "calls": llm.calls,
@@ -397,18 +433,15 @@ def _run(a: argparse.Namespace) -> int:
                 "tokens": llm.tokens,
                 "cost_by_stage": {k: round(v, 2) for k, v in llm.stage_cost.items()},
             }
-            spent = f", ${llm.cost:.2f} at API list prices" if llm.cost else ""
-            if any(llm.tokens):
-                spent = f", {llm.tokens[0]:,} tokens read and {llm.tokens[1]:,} written"
-            log(f"{llm.calls} model calls, {llm.cached} from cache, {res.stats['seconds']} s{spent}")
+            log(_spent(llm, start))
     except Unavailable as e:
-        print(clean(f"docsistent: error: {e}"), file=sys.stderr)
-        if not a.no_cache:
-            print("Finished answers are cached; run the same command again to resume.", file=sys.stderr)
+        failed(e)
+        if llm and llm.calls:
+            log(_spent(llm, start))
+        log(_resume(a))
         return 2
     except (LoadError, LLMError, TooLarge) as e:
-        print(clean(f"docsistent: error: {e}"), file=sys.stderr)
-        return 2
+        return failed(e)
     res.warnings = missing + res.warnings
     if a.check_urls:
         res.links += check_urls(docs, log)
@@ -431,6 +464,8 @@ def _run(a: argparse.Namespace) -> int:
     if a.output or a.format != "text":
         for w in res.warnings:
             log(f"warning: {w}")
+    if res.stopped:
+        log(f"this report is incomplete. {_resume(a)}")
     order = ["contradiction", "gap", "ambiguous"]
     if fail_on == "never":
         return 0

@@ -101,6 +101,7 @@ docsistent handbook/ specs/ manuals/*.pdf https://example.com/docs/ --crawl 200 
 
 `--dry-run` is free. It shows how many large calls the check needs and roughly what they cost.
 More than 10 are refused until you accept them with `--max-batches N`.
+If a limit is reached or a key is refused after the reading, you still get a report. It lists the suspicions that were not judged yet, and the same command judges them later.
 
 | Size of the set | How it is compared |
 |---|---|
@@ -159,6 +160,7 @@ Other file types are refused.
 | `--compare related` | How [large sets](#checking-many-documents-together) are compared: `all`, `related` or `auto` (default), which takes the one that sends less text. |
 | `--second-reader MODEL` | Another model of the same provider that also reads everything, because two models miss different things. `none` switches it off. Only the default Claude model has one by default. |
 | `--check-urls` | Also requests the web addresses that local files link to. Only the answers 404 and 410 count as broken; other failures are mentioned on the terminal. |
+| `--accept-cost` | Allows a large check with an API key: over 1,000,000 characters to read, it is refused until you agree, because the owner of the key pays for it. Not accepted from `pyproject.toml`. |
 | `--images` | Also reads the pictures in PDF, Word and PowerPoint files, see [below](#comparing-pictures-with-the-text). |
 | `--baseline FILE` | Hides the findings accepted in this file, see [below](#accepting-findings). |
 | `--max-calls N` | Stops after N model calls of any size, not counting cached answers. Useful with `--mode deep`, whose number of calls is not known in advance. The same command then continues where it stopped. |
@@ -217,7 +219,7 @@ fail-on = "gap"
 ```
 
 Also possible: `batch-chars`, `check-urls`, `compare`, `crawl`, `format`, `gitignore`, `images`, `max-batches`, `max-calls`, `max-cost`, `max-images`, `mode`, `model`, `passes`, `second-reader`, `workers`.
-`backend`, `base-url`, `cache-dir`, `output` and `smt-dir` are refused, so that a repository you downloaded cannot choose who receives your documents, which files are written or which saved answers are used.
+`accept-cost`, `backend`, `base-url`, `cache-dir`, `output` and `smt-dir` are refused, so that a repository you downloaded cannot choose who receives your documents, what you pay, which files are written or which saved answers are used.
 
 ### In GitHub Actions
 
@@ -324,6 +326,9 @@ Good to know:
 <summary><b>More about single tools and local models</b></summary>
 
 - Claude Opus 5.6, the default with Claude, needs 30-day data retention; choose another with `--model`.
+- If you let a coding agent run docsistent, tell it which backend it may use.
+  An agent that reached the limit of one service once went on with an API key it found in the environment, for $16.
+  Docsistent now refuses large checks with a key without `--accept-cost` and tells programs to ask you first, but it cannot know who types the command.
 - Coding agents run with their own tools switched off, because documents are untrusted text.
   This was checked against the real programs with a stand-in for the model, except for Antigravity, which follows its documentation.
   An update of an agent can change this.

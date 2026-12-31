@@ -36,10 +36,15 @@ class Pdf(Format):
         return convert("pdf-pictures", body[max(body[:1024].find(b"%PDF-"), 0) :])["pictures"]
 
 
+# The dots between a title and its page in a table of contents. They were 6% of a manual, and are paid for like text.
+LEADERS = re.compile(r"\s?(?:\.\s?){5,}")
+
+
 def _lines(page: dict) -> list[str]:
     lines, fenced = [], False
     for x in split_lines(page["markdown"].strip()):
         fenced ^= x.startswith("```")
+        x = LEADERS.sub(" … ", x)
         if fenced or not re.fullmatch(r"-{3,}", x):  # a rule stands for a gap in the layout
             lines.append(x)
     if page["scanned"]:  # it may still have a stamp or a page number as text

@@ -4,6 +4,7 @@ import pytest
 
 from docsistent.document import Doc, locate
 from docsistent.formats import format_of, format_of_response, isolated
+from docsistent.formats.pdf import _lines
 from docsistent.load import LoadError, load
 from docsistent.pipeline import Evidence, Finding, Result
 from docsistent.report import FORMATS
@@ -182,3 +183,11 @@ def test_modules_in_the_current_folder_are_not_run(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert "Hello." in read(text("Hello.")).lines
     assert not (tmp_path / "planted").exists()
+
+
+def test_the_dots_of_a_table_of_contents_are_left_out():
+    page = {
+        "markdown": "1.2 Import . . . . . . . . .12 1.3 Export.......14\nWait ... then go. v1.2.3.4.5.6",
+        "scanned": False,
+    }
+    assert _lines(page)[:2] == ["1.2 Import … 12 1.3 Export … 14", "Wait ... then go. v1.2.3.4.5.6"]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import difflib
 import re
 import urllib.parse
+from bisect import bisect_right
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
@@ -67,8 +68,20 @@ class Doc:
         return _normalise(self.markup.plain(text))
 
     @cached_property
+    def plain_index(self) -> tuple[str, list[int], list[int]]:
+        """The whole text as `plain` gives it, and where in it which line starts. Made once, as quotes are many."""
+        starts, numbers, found, at = [], [], [], 0
+        for n, line in enumerate(self.lines, 1):
+            if x := self.plain(line):
+                starts.append(at)
+                numbers.append(n)
+                found.append(x)
+                at += len(x) + 1
+        return " ".join(found), starts, numbers
+
+    @property
     def plain_text(self) -> str:
-        return " ".join(x for x in map(self.plain, self.lines) if x)
+        return self.plain_index[0]
 
     @property
     def text(self) -> str:
@@ -200,20 +213,17 @@ def locate(doc: Doc, quote: str, hint: int = 1) -> tuple[int, int] | None:
     want = doc.plain(quote)
     if len(want) < 3:
         return None
-    best = None
-    norm = [doc.plain(x) for x in doc.lines]
-    for i in range(len(norm)):
-        if not norm[i]:
-            continue
-        acc = ""
-        for j in range(i, min(i + 12, len(norm))):
-            acc = f"{acc} {norm[j]}".strip()
-            if want in acc:
-                # Tighten: skip if the quote does not actually start on line i.
-                rest = " ".join(x for x in norm[i + 1 : j + 1] if x)
-                if j > i and want in rest:
-                    break
-                if best is None or abs(i + 1 - hint) < abs(best[0] - hint):
-                    best = (i + 1, j + 1)
-                break
+    text, starts, numbers = doc.plain_index
+
+    def place(at: int) -> tuple[int, int]:
+        return tuple(numbers[bisect_right(starts, x) - 1] for x in (at, at + len(want) - 1))
+
+    best, at = None, text.find(want)
+    while at >= 0:
+        first, last = place(at)
+        at = text.find(want, at + 1)
+        if at >= 0 and first < place(at)[0] and place(at)[1] <= last:
+            continue  # it repeats itself, and the next match needs fewer lines
+        if last - first < 12 and (best is None or abs(first - hint) < abs(best[0] - hint)):
+            best = (first, last)
     return best

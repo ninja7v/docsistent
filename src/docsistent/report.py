@@ -98,6 +98,11 @@ def caveat(r: Result) -> str:
     )
 
 
+def unjudged(r: Result) -> str:
+    n = len(r.unjudged)
+    return f"{n} suspicion{'s' * (n != 1)} not judged, so {'they' if n != 1 else 'it'} can be wrong"
+
+
 def text(r: Result, verbose: bool = False) -> str:
     out = []
     for f in r.findings:
@@ -118,6 +123,9 @@ def text(r: Result, verbose: bool = False) -> str:
         out.append(f"🔗 BROKEN LINK {r.place(b.doc, b.line)}  {b.target} ({b.reason})")
     if r.links:
         out.append("")
+    if r.unjudged:
+        out.append(f"❔ {unjudged(r)}:")
+        out += [f"  {', '.join(r.place(e.doc, e.line) for e in f.evidence)}: {f.reason}" for f in r.unjudged] + [""]
     if verbose and r.dismissed:
         out.append("Dismissed suspicions:")
         for f in r.dismissed:
@@ -149,6 +157,13 @@ def markdown(r: Result, verbose: bool = False) -> str:
     out = ["# Documentation consistency report", "", f"{summary_icon(r)} {summary(r)}.", ""]
     out += [] if r.links_only else [f"_{caveat(r)}_", ""]
     out += [f"> ⚠️ Warning: {w}\n" for w in r.warnings]
+    if len(r.findings) > 10:
+        out += ["| | Finding | Severity | Place |", "|---|---|---|---|"]
+        for i, f in enumerate(r.findings, 1):
+            places = ", ".join(dict.fromkeys(r.place(e.doc, e.line) for e in f.evidence))
+            cells = (x.replace("|", "\\|") for x in (f.title, f"{icons(f)[1]} {f.severity}", places))
+            out.append(f"| {i} {icons(f)[0]} | {' | '.join(cells)} |")
+        out.append("")
     for i, f in enumerate(r.findings, 1):
         verdict, severity = icons(f)
         out += [f"## {i}. {f.title}", ""]
@@ -166,6 +181,15 @@ def markdown(r: Result, verbose: bool = False) -> str:
         rules = [x for e in f.evidence for x in e.rules]
         if rules:
             out += ["<details><summary>Logic used</summary>", "", "```", *rules, "```", "", "</details>", ""]
+    if r.unjudged:
+        out += ["## ❔ Suspicions not judged", "", f"{unjudged(r)}. Run the check again to have them judged.", ""]
+        for f in r.unjudged:
+            out += [f"- {f.reason}"]
+            out += [
+                f'  - `{r.place(e.doc, e.line)}`: "{" ".join(e.quote.split()).replace("`", chr(39))}"'
+                for e in f.evidence
+            ]
+        out.append("")
     if r.links:
         out += ["## 🔗 Broken links", ""]
         out += [f"- `{r.place(b.doc, b.line)}`: `{b.target}` ({b.reason})" for b in r.links] + [""]
@@ -204,6 +228,7 @@ def as_json(r: Result, verbose: bool = False) -> str:
             "units": {d.name: d.unit for d in r.docs if d.unit != "line"},
             "findings": [_plain(f) for f in r.findings],
             "dismissed": [_plain(f) for f in r.dismissed],
+            "not_judged": [_plain(f) for f in r.unjudged],
             "broken_links": [asdict(b) for b in r.links],
             "accepted": {
                 "findings": [_plain(f) for f in r.accepted],
@@ -282,6 +307,14 @@ def sarif(r: Result, verbose: bool = False) -> str:
                             "executionSuccessful": not r.warnings,
                             "toolExecutionNotifications": [
                                 {"level": "warning", "message": {"text": w}} for w in r.warnings
+                            ]
+                            + [
+                                {
+                                    "level": "note",
+                                    "message": {"text": f"Suspicion that was not judged: {f.reason}"},
+                                    "locations": [loc(e.doc, e.line, e.end, e.quote) for e in f.evidence],
+                                }
+                                for f in r.unjudged
                             ]
                             + (
                                 [

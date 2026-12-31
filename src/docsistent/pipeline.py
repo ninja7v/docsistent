@@ -23,6 +23,7 @@ from .related import SHARE, with_excerpts
 
 CLAIMS_PER_GROUPING = 500
 READ_CHARS = 600_000
+BILLED_CHARS = 1_000_000  # sent for reading, about 300,000 tokens: more than this can cost several dollars
 MAX_GROUP = 25
 VERDICTS = {"contradiction": 0, "gap": 1, "ambiguous": 2}
 SEVERITIES = {"high": 0, "medium": 1, "low": 2}
@@ -89,6 +90,8 @@ class Result:
     accepted_links: list[BrokenLink] = field(default_factory=list)
     images: list[tuple[str, int, str]] = field(default_factory=list)  # (document, line, target), not read
     pictures: list[pictures.Picture] = field(default_factory=list)  # read and compared
+    unjudged: list[Finding] = field(default_factory=list)  # suspicions that nobody could judge, with why
+    stopped: bool = False  # by a limit or a refused key: the same command can finish the rest
 
     def doc(self, name: str) -> Doc:
         return next((d for d in self.docs if d.name == name), None) or Doc(name, [])
@@ -110,11 +113,13 @@ class Checker:
         readers: tuple[str | None, ...] = (None,),
         compare: str = "auto",
         max_images: int = 0,
+        billed: str = "",
     ):
         self.llm, self.mode, self.passes, self.workers = llm, mode, passes, workers
         self.max_batches, self.log, self.batch_chars = max_batches, log, batch_chars or READ_CHARS
         self.readers = readers  # models; None is the one that does everything else
         self.compare, self.max_images = compare, max_images
+        self.billed = billed  # the name of the API key that pays, until its owner has agreed to a large check
         self.origin: dict[str, dict[int, pictures.Picture]] = {}  # by document and line, for lines read from pictures
 
     def _map(self, fn, items, what: str, result: Result, required: bool = True, failed: list | None = None) -> list:
@@ -145,6 +150,7 @@ class Checker:
                     out.append(value)
         if stop and required:
             raise stop[0]
+        result.stopped |= bool(stop)
         if errors and required and len(errors) == len(items):
             raise errors[0]
         if errors:
@@ -165,17 +171,23 @@ class Checker:
         self.by_name = {d.name: d for d in docs}
         candidates = self.read(docs, res)
         self.log(f"{len(candidates)} suspicions from reading")
+        # From here on, what was found has been paid for: a failure must not lose it.
         if self.mode == "deep":
-            res.claims = self.extract(docs, res)
-            groups = self.group(res.claims, res)
-            self.log(f"{len(res.claims)} claims in {len(groups)} related groups")
-            found = self.solve(groups, res)
-            self.log(f"{len(found)} suspicions from the solver")
-            candidates += found
+            try:
+                res.claims = self.extract(docs, res)
+                groups = self.group(res.claims, res)
+                self.log(f"{len(res.claims)} claims in {len(groups)} related groups")
+                found = self.solve(groups, res)
+                self.log(f"{len(found)} suspicions from the solver")
+                candidates += found
+            except LLMError as e:
+                if not candidates:
+                    raise
+                res.stopped |= isinstance(e, Unavailable)
+                res.warnings.append(f"the search with the solver failed, so the result is incomplete ({e})")
         merged = merge(candidates)
         self.log(f"judging {len(merged)} distinct suspicions")
-        unjudged: list[Finding] = []
-        judged = self._map(self.judge, merged, "judging", res, failed=unjudged)
+        judged = self._map(self.judge, merged, "judging", res, required=False, failed=res.unjudged)
         for f in judged:
             if f.proved and f.kind == "gap" and f.verdict != "gap":
                 f.proved = False  # a boundary gap says nothing about a contradiction
@@ -186,12 +198,9 @@ class Checker:
         judged.sort(
             key=lambda f: (VERDICTS.get(f.verdict, 3), SEVERITIES[f.severity], f.evidence[0].doc, f.evidence[0].line)
         )
-        for f in judged + unjudged:
+        for f in judged + res.unjudged:
             f.evidence = [self._shown(e, f) for e in f.evidence]
         res.claims = [replace(c, line=self._source(c.doc, c.line), end=self._source(c.doc, c.end)) for c in res.claims]
-        for f in unjudged:
-            places = ", ".join(res.place(e.doc, e.line) for e in f.evidence)
-            res.warnings.append(f"a suspicion was not judged: {places}: {f.reason}")
         res.findings = [f for f in judged if f.verdict != "fine"]
         res.dismissed = [f for f in judged if f.verdict == "fine"]
         return res
@@ -430,7 +439,14 @@ class Checker:
         return _batches(pieces, self.batch_chars, chars)
 
     def _limited(self, batches: list) -> None:
-        calls = len(batches) * self.passes * len(self.readers)
+        times = self.passes * len(self.readers)
+        calls, sent = len(batches) * times, sum(chars(c) for b in batches for c in b) * times
+        if self.billed and sent > BILLED_CHARS:
+            raise TooLarge(
+                f"this sends {sent:,} characters or more, which is billed to the owner of {self.billed}. "
+                "If you are the owner, look at --dry-run and then add --accept-cost. "
+                "A program that runs this for somebody has to ask that person first"
+            )
         if calls > self.max_batches:
             raise TooLarge(
                 f"this needs {calls} large reading calls (limit {self.max_batches}). "
