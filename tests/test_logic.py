@@ -1,4 +1,5 @@
 import random
+from itertools import combinations, product
 
 import pytest
 
@@ -160,3 +161,52 @@ def test_gaps_agree_with_trying_every_value():
                 start = None
         found = Theory([Var("n", "int"), Var("x", "int")], rules).gaps()
         assert {g.context for g in found} == holes, [r.when for r in rules]
+
+
+def test_a_clash_in_one_situation_does_not_hide_another():
+    vs = [Var("tls", "bool"), Var("production", "bool"), Var("port", "int")]
+    got = kinds(vs, ("tls", "port == 443"), ("True", "not tls"), ("production", "tls"))
+    assert got == [("dead_rule", ("c0", "c1")), ("conflict", ("c1", "c2"))]
+
+
+def test_conflicts_agree_with_trying_every_value():
+    pick, numbers = random.Random(1), range(4)
+    vs = [Var("n", "int"), Var("t", "int"), Var("b", "bool"), Var("p", "enum", ("x", "y"), closed=True)]
+    worlds = [dict(zip("ntbp", w, strict=True)) for w in product(numbers, numbers, (False, True), "xy")]
+
+    def simple():
+        number = f"{pick.choice('nt')} {pick.choice(['==', '!=', '<', '<=', '>', '>='])} {pick.randint(0, 3)}"
+        return pick.choice([number, number, "b", "not b", f"p == '{pick.choice('xy')}'"])
+
+    def condition():
+        a, b = simple(), simple()
+        return pick.choice([a, a, a, f"{a} and {b}", f"({a}) or ({b})", f"not ({a})"])
+
+    def true(text):  # these texts are made above; what a model writes is never evaluated
+        return [bool(eval(text, {}, dict(w))) for w in worlds]
+
+    for _ in range(100):
+        rules = [(pick.choice(["True", condition()]), condition()) for _ in range(pick.randint(2, 5))]
+        when = [true(a) for a, _ in rules]
+        holds = [[not a or b for a, b in zip(w, true(t), strict=True)] for w, (_, t) in zip(when, rules, strict=True)]
+        everywhere = [True] * len(worlds)
+
+        def clash(some, situation, holds=holds):
+            return not any(s and all(holds[i][k] for i in some) for k, s in enumerate(situation))
+
+        minimal = []
+        for size in range(1, len(rules) + 1):
+            for some in map(set, combinations(range(len(rules)), size)):
+                if clash(some, everywhere) and not any(m <= some for m in minimal):
+                    minimal.append(some)
+        theory = Theory(vs, [Rule(str(i), *r) for i, r in enumerate(rules)])
+        theory.background += [theory.parse_bool("0 <= n <= 3"), theory.parse_bool("0 <= t <= 3")]
+        found = [({int(c) for c in f.claims}, f) for f in theory.conflicts()]
+        plain = [claims for claims, f in found if not f.context]
+        assert len(plain) == len(minimal) and all(m in plain for m in minimal), rules
+        for claims, f in found:
+            if f.context:  # no false alarm, and about something that can happen
+                assert any(true(f.context)) and clash(claims, true(f.context)), rules
+        for i, situation in enumerate(when):  # none missed
+            if rules[i][0] != "True" and any(situation) and clash(range(len(rules)), situation):
+                assert any(clash(claims, situation) for claims, _ in found), (rules, i)

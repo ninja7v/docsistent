@@ -15,7 +15,7 @@ from .config import ConfigError, options
 from .document import Doc, chunk
 from .formats import SUFFIXES
 from .links import check_links, check_urls
-from .llm import BACKENDS, DEFAULT_MODEL, LLM, SECOND_READER, LLMError, Unavailable, reading_size
+from .llm import BACKENDS, DEFAULT_MODEL, LLM, SECOND_READER, LLMError, Unavailable, chosen, reading_size
 from .load import LoadError, load
 from .pipeline import READ_CHARS, Checker, Result, TooLarge, chars
 from .report import FORMATS, is_report
@@ -60,6 +60,15 @@ def _cache(a: argparse.Namespace) -> Path | None:
     except OSError as e:
         raise LLMError(f"cannot save answers: {e}. Choose a folder with --cache-dir, or use --no-cache") from e
     return folder
+
+
+def dollars(text: str) -> float | None:
+    if text == "none":  # switches off a limit from pyproject.toml
+        return None
+    value = float(text)
+    if not 0 <= value < float("inf"):
+        raise ValueError("not an amount")
+    return value
 
 
 def parser() -> argparse.ArgumentParser:
@@ -122,6 +131,13 @@ def parser() -> argparse.ArgumentParser:
         metavar="N",
         help="stop after this many model calls of any size, not counting cached answers (default: no limit); "
         "the same command then continues where it stopped",
+    )
+    p.add_argument(
+        "--max-cost",
+        type=dollars,
+        metavar="USD",
+        help="start no more model calls once they cost this much at API list prices; those already running still "
+        "finish. Only with Claude Code, as the others do not tell the price",
     )
     p.add_argument("--format", choices=list(FORMATS), default="text")
     p.add_argument("-o", "--output", type=Path, help="write the report here instead of the terminal")
@@ -231,6 +247,7 @@ def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
             f"That is over the limit of {a.max_batches}, so the check would be refused. "
             f"Accept it with --max-batches {calls}."
         )
+    limits = "--max-calls or --max-cost" if chosen(a.backend, a.max_cost) == "cli" else "--max-calls"
     out.append(
         "Judging and proving add smaller calls for every suspicion"
         + (
@@ -239,7 +256,9 @@ def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
             if a.mode == "deep"
             else "."
         )
-        + (f" All together stop at {a.max_calls:,}." if a.max_calls is not None else " Limit them with --max-calls.")
+        + (f" All together stop at {a.max_calls:,}." if a.max_calls is not None else "")
+        + (f" No more start after ${a.max_cost:.2f}." if a.max_cost is not None else "")
+        + (f" Limit them with {limits}." if a.max_calls is None and a.max_cost is None else "")
     )
     claude = a.backend in ("auto", "api", "cli") and a.model in (None, DEFAULT_MODEL)
     if claude and readers == (None, SECOND_READER) and a.mode == "standard":
@@ -327,7 +346,7 @@ def _run(a: argparse.Namespace) -> int:
             cache = _cache(a)
             if cache and not a.cache_dir and OLD_CACHE.is_dir():
                 log(f"the answers in {OLD_CACHE} are not used; if they are your own, add --cache-dir {OLD_CACHE}")
-            llm = LLM(a.backend, a.model, cache, a.base_url, a.max_calls)
+            llm = LLM(a.backend, a.model, cache, a.base_url, a.max_calls, a.max_cost)
             res = Checker(
                 llm, a.mode, max(1, a.passes), max(1, a.workers), a.max_batches, log, size, readers, a.compare
             ).run(docs)

@@ -17,6 +17,7 @@ ALLOWED = (
     "gitignore",
     "max-batches",
     "max-calls",
+    "max-cost",
     "mode",
     "model",
     "passes",
@@ -56,7 +57,8 @@ def options(path: Path = Path("pyproject.toml")) -> list[str]:
             out.append(f"--{key}" if value else f"--no-{key}")
             continue
         values = value if key == "exclude" and isinstance(value, list) else [value]
-        if not all(isinstance(v, (str, int)) for v in values):
+        kinds = (str, int, float) if key == "max-cost" else (str, int)
+        if not all(isinstance(v, kinds) for v in values):
             raise ConfigError(f"wrong kind of value for {key!r} in {path}")
         out += [f"--{key}={v}" for v in values]
     return out

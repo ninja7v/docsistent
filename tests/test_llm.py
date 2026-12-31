@@ -195,3 +195,26 @@ def test_the_number_of_calls_can_be_limited(claude, tmp_path):
     with pytest.raises(Unavailable, match="limit of 2"):
         llm.ask("s", "other", schema)
     assert llm.ask("s", "p", schema) == {"x": "y"}  # saved answers are free
+
+
+def test_the_cost_can_be_limited(claude, tmp_path):
+    claude({})
+    llm = LLM("cli", cache=tmp_path, max_cost=0.5)
+
+    def paid(*a):
+        llm.cost += 0.3
+        return {"x": "y"}
+
+    llm._cli = paid
+    schema = obj(x=STR)
+    llm.ask("s", "1", schema)
+    llm.ask("s", "2", schema)
+    with pytest.raises(Unavailable, match=r"limit of \$0.50"):
+        llm.ask("s", "3", schema)
+    assert llm.ask("s", "1", schema) == {"x": "y"}  # saved answers are free
+
+
+def test_a_cost_limit_that_cannot_work_is_refused():
+    for backend in ("api", "openai", "ollama", "codex"):
+        with pytest.raises(LLMError, match="use --max-calls"):
+            LLM(backend, "m", max_cost=1)

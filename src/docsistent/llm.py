@@ -137,6 +137,20 @@ def parse(answer: str | dict, schema: dict) -> dict:
     return answer
 
 
+def chosen(backend: str, max_cost: float | None = None) -> str:
+    """The backend that auto stands for. Refuses a cost limit that would never work, which is worse than none."""
+    if backend == "auto":
+        has_key = os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")
+        backend = "api" if has_key else "cli"
+        # Another provider is used only when asked for: this decides who gets to see the documents.
+    if max_cost is not None and backend != "cli":
+        raise LLMError(
+            f"--max-cost needs prices, which --backend {backend} does not tell; "
+            "use --max-calls, and --max-cost none if the limit comes from pyproject.toml"
+        )
+    return backend
+
+
 class LLM:
     def __init__(
         self,
@@ -145,20 +159,18 @@ class LLM:
         cache: Path | None = None,
         base_url: str | None = None,
         max_calls: int | None = None,
+        max_cost: float | None = None,
     ):
         if model and model.startswith("-"):  # would be read as an option of the program that is called
             raise LLMError(f"unexpected characters in the model name {model!r}")
-        if backend == "auto":
-            has_key = os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")
-            backend = "api" if has_key else "cli"
-            # Another provider is used only when asked for: this decides who gets to see the documents.
+        backend = chosen(backend, max_cost)
         claude = backend in ("api", "cli")
         self.backend, self.model, self.cache = backend, model or (DEFAULT_MODEL if claude else None), cache
         self.base_url = base_url
         self.tokens = [0, 0]  # read and written; only the chat APIs report them
         self.calls = self.cached = 0
         self.max_calls, self._started = max_calls, 0  # counts failed calls too, as they can cost money
-        self.cost = 0.0  # list price; only the CLI backend reports it
+        self.cost, self.max_cost = 0.0, max_cost  # list price; only the CLI backend reports it
         self.stage_cost: dict[str, float] = {}
         self._lock = threading.Lock()
         if base_url and backend not in chat.PROVIDERS:
@@ -218,6 +230,8 @@ class LLM:
             with self._lock:
                 if self.max_calls is not None and self._started >= self.max_calls:
                     raise Unavailable(f"the limit of {self.max_calls} model calls is reached (--max-calls)")
+                if self.max_cost is not None and self.cost >= self.max_cost:
+                    raise Unavailable(f"the limit of ${self.max_cost:.2f} is reached (--max-cost)")
                 self._started += 1
             try:
                 if self.backend in ("api", *chat.PROVIDERS):

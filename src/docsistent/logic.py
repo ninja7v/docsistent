@@ -300,6 +300,10 @@ class Theory:
         true = z3.BoolVal(True, self.ctx)
         known: list[frozenset[int]] = []
 
+        def known_in(situation) -> list[frozenset[int]]:
+            """What was reported and is wrong here too. Rules that only clash elsewhere must not hide anything."""
+            return [k for k in known if not self._sat(situation, *[self.rules[i].formula for i in k])]
+
         for mus in self._conflict_sets(true, known, MAX_CONFLICTS):
             out.append(Conflict("conflict", self._claims(mus)))
 
@@ -308,9 +312,10 @@ class Theory:
         guards = [i for i, r in enumerate(self.rules) if r.when_vars and self._sat(r.when)]
         for i in guards:
             r = self.rules[i]
-            for mus in self._conflict_sets(r.when, known, 3):
+            for mus in self._conflict_sets(r.when, known_in(r.when), 3):
                 if len(out) >= MAX_CONFLICTS:
                     return out
+                known.append(mus)
                 kind = "conflict" if i in mus else "dead_rule"
                 out.append(Conflict(kind, self._claims(mus | {i}), r.rule.when, self._scenario(r.when_vars, r.when)))
 
@@ -322,7 +327,7 @@ class Theory:
             if self._sat(hard, a.formula, b.formula):
                 continue
             pair = frozenset((i, j))
-            if any(k <= pair for k in known):
+            if any(k <= pair for k in known_in(hard)):
                 continue
             if len(out) >= MAX_CONFLICTS:
                 return out

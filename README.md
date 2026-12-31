@@ -161,6 +161,7 @@ Other file types are refused.
 | `--check-urls` | Also requests the web addresses that local files link to. Only the answers 404 and 410 count as broken; other failures are mentioned on the terminal. |
 | `--baseline FILE` | Hides the findings accepted in this file, see [below](#accepting-findings). |
 | `--max-calls N` | Stops after N model calls of any size, not counting cached answers. Useful with `--mode deep`, whose number of calls is not known in advance. The same command then continues where it stopped. |
+| `--max-cost USD` | Starts no more model calls once they have cost this much at API list prices. Calls that are already running still finish, so the total can end somewhat higher. Only with Claude Code, because the others do not tell the price; use `--max-calls` there. `none` switches off a limit from `pyproject.toml`. |
 | `--cache-dir DIR` | Keeps the saved answers in another folder. Use only a folder you trust: the answers in it are believed. |
 | `--smt-dir DIR` | Saves each solver-supported conflict as SMT-LIB, to replay in any solver. |
 | `-v` | Shows the logic used and the suspicions that were dismissed. |
@@ -195,7 +196,7 @@ baseline = "docsistent-baseline.json"
 fail-on = "gap"
 ```
 
-Also possible: `batch-chars`, `check-urls`, `compare`, `crawl`, `format`, `gitignore`, `max-batches`, `max-calls`, `mode`, `model`, `passes`, `second-reader`, `workers`.
+Also possible: `batch-chars`, `check-urls`, `compare`, `crawl`, `format`, `gitignore`, `max-batches`, `max-calls`, `max-cost`, `mode`, `model`, `passes`, `second-reader`, `workers`.
 `backend`, `base-url`, `cache-dir`, `output` and `smt-dir` are refused, so that a repository you downloaded cannot choose who receives your documents, which files are written or which saved answers are used.
 
 ### In GitHub Actions

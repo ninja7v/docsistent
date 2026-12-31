@@ -10,6 +10,7 @@ from test_pipeline import DOCS, Fake
 import docsistent.cli as cli
 from docsistent import prompts as P
 from docsistent.baseline import Baseline
+from docsistent.config import options
 from docsistent.document import Doc
 from docsistent.llm import DEFAULT_MODEL, SECOND_READER, reading_size
 from docsistent.load import LoadError, _excluded, load
@@ -292,3 +293,25 @@ def test_update_needs_a_baseline():
     with pytest.raises(SystemExit) as e:
         cli.main(["docs", "--update-baseline"])
     assert e.value.code == 2
+
+
+def test_cost_limits_are_amounts():
+    assert cli.parser().parse_args(["a.md", "--max-cost", "2.5"]).max_cost == 2.5
+    for bad in ("-1", "nan", "inf", "two"):
+        with pytest.raises(SystemExit):
+            cli.parser().parse_args(["a.md", "--max-cost", bad])
+
+
+def test_the_cost_limit_can_be_a_shared_option(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[tool.docsistent]\nmax-cost = 2.5\n", encoding="utf-8")
+    shared = options(tmp_path / "pyproject.toml")
+    assert shared == ["--max-cost=2.5"]
+    assert cli.parser().parse_args([*shared, "a.md", "--max-cost", "none"]).max_cost is None
+
+
+def test_a_dry_run_does_not_promise_a_cost_limit_that_the_check_refuses(run, monkeypatch, capsys):
+    assert "or --max-cost" in run(Fake(), "--dry-run", "--backend", "cli")[1]
+    assert "--max-cost" not in run(Fake(), "--dry-run", "--backend", "ollama", "--model", "m")[1]
+    assert run(Fake(), "--dry-run", "--backend", "ollama", "--model", "m", "--max-cost", "1")[0] == 2
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    assert run(Fake(), "--dry-run", "--max-cost", "1")[0] == 2

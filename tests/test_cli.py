@@ -148,6 +148,7 @@ def test_answers_that_come_with_a_repository_are_not_used(run, tmp_path, monkeyp
 def test_dry_run_of_deep_mode_counts_the_extraction(run):
     out = run(Fake(), "--dry-run", "--mode", "deep", "--max-calls", "9")[1]
     assert "Deep mode adds 2 to extract" in out and "stop at 9" in out
+    assert "No more start after $2.50." in run(Fake(), "--dry-run", "--backend", "cli", "--max-cost", "2.5")[1]
 
 
 def test_an_unusable_cache_is_noticed_before_any_call(run, tmp_path, monkeypatch):
