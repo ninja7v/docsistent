@@ -157,7 +157,7 @@ Other file types are refused.
 | `--passes 3` | Reads several times in different orders. Finds a little more. |
 | `--mode deep` | Also translates every claim and lets the solver search. Slow and costly, little extra. |
 | `--fail-on gap` | Least serious verdict that makes the exit code 1: `contradiction` (default), `gap` (includes broken links; default with `--mode links`), `ambiguous`, `never`. |
-| `--batch-chars N` | Characters read at once, 600,000 by default. The newest models of most providers get more, 1.5 for every token they accept: about 1,500,000 for a limit of 1 million tokens. This does not apply to coding agents other than Claude Code. Ollama gets 40,000, which an ordinary computer can manage. Raise it if your model can read more, lower it if it has a small context. |
+| `--batch-chars N` | Characters read at once, 600,000 by default. The newest models of most providers get more, 1.5 for every token they accept: about 1,500,000 for a limit of 1 million tokens. This does not apply to coding agents other than Claude Code. Antigravity gets 150,000, because it cuts longer messages. Ollama gets 40,000, which an ordinary computer can manage. Raise it if your model can read more, lower it if it has a small context. |
 | `--compare related` | How [large sets](#checking-many-documents-together) are compared: `all`, `related` or `auto` (default), which takes the one that sends less text. |
 | `--second-reader MODEL` | Another model of the same provider that also reads everything, because two models miss different things. `none` switches it off. Only the default Claude model has one by default. |
 | `--check-urls` | Also requests the web addresses that local files link to. Only the answers 404 and 410 count as broken; other failures are mentioned on the terminal. |
@@ -333,8 +333,8 @@ docsistent docs/ --backend deepseek --model deepseek-v4-pro   # with DEEPSEEK_AP
 
 Good to know:
 
-- **Accuracy has only been measured with Claude so far.**
-  How well the others find problems is not known yet.
+- **Accuracy depends a lot on the model, and has mostly been measured with Claude.**
+  A small model can miss half of what Claude finds.
   Run the [benchmark](#how-well-it-works) with yours before you rely on it; results are welcome as an [issue](https://github.com/ninja7v/docsistent/issues).
 - Run the tool only in folders you trust as much as their documents: a repository can bring its own `pyproject.toml` options and baseline, and so hide findings.
 
@@ -342,19 +342,22 @@ Good to know:
 <summary><b>More about single tools and local models</b></summary>
 
 - `--model claude-sonnet-5-6` reads with one cheaper model instead of two.
-  Its reading step found about as much as that of Opus on our [larger sets](#on-planted-mistakes), but its judging has not been measured.
+  On [articles with known contradictions](#on-mistakes-that-were-not-made-for-it) it found 20 of 25 for $1.55, where the default found 23 and 24 for about $3.50.
 - Claude Opus 5.6, the default with Claude, needs 30-day data retention; choose another with `--model`.
 - If you let a coding agent run docsistent, tell it which backend it may use.
   An agent that reached the limit of one service once went on with an API key it found in the environment, for $16.
   Docsistent now refuses large checks with a key without `--accept-cost` and tells programs to ask you first, but it cannot know who types the command.
-- Coding agents run with their own tools switched off, because documents are untrusted text.
-  This was checked against the real programs with a stand-in for the model, except for Antigravity, which follows its documentation.
-  An update of an agent can change this.
+- Coding agents run with their own tools switched off or blocked, because documents are untrusted text.
+  This was checked with the real programs, but an update of an agent can change it.
 - Several of these programs replace `@path` in a text by the content of that file, so a document could have sent your files to the provider.
   Docsistent therefore sends them a look-alike character (U+FF20) instead of `@`, and changes it back in the answers.
+- The free models of OpenCode refuse requests from docsistent, so set up a provider of your own there.
+- Plugins that you installed in an agent can add their own text to every request.
 - Codex, Gemini CLI, OpenCode and Grok Build still read your personal instruction files, such as `AGENTS.md` or `GEMINI.md`.
 - Some agents keep a local history of the documents they were sent.
 - Copilot adds its own long instructions to every request, including one to be brief, so it may report less.
+- Antigravity accepts less text at once, so docsistent reads in smaller parts.
+  Lower `--batch-chars` for documents in scripts such as Chinese or Cyrillic.
 - OpenClaw answers one question at a time, so a check takes longer.
   It accepts 1 MiB at once; lower `--batch-chars` for documents in scripts such as Chinese or Cyrillic.
 - Hermes Agent leaves a background process running after the check.
@@ -408,22 +411,25 @@ So reading finds, and the solver confirms.
 ### On mistakes that were not made for it
 
 `bench/labelled.py` uses contradictions found by others, so that the author of the tool does not mark his own work.
-One full run with the default models, in December 2026:
+With the default models, one run in December 2026, and for three of the rows a second one in January 2027:
 
 | Documents | Result | List price |
 |---|---|---|
 | Documentation of 17 projects, just **before** the maintainers corrected a contradiction in it | 17 of 17 found, 16 with support from the solver | $5.06 |
-| The same **after** the correction, for the 14 where the statement was not just deleted | 0 of 14 still reported (only suspicions about the corrected places were judged) | $1.95 |
-| 25 Wikipedia articles with a contradiction that people verified ([ContraDoc](https://github.com/ddhruvkr/CONTRADOC)) | 24 of 25 found | $3.45, both rows together |
-| 25 Wikipedia articles without a known one | 7 got a finding, all of them real inconsistencies in the text | |
+| The same **after** the correction, for the 14 where the statement was not just deleted | 0, then 0 of 14 still reported (only suspicions about the corrected places were judged) | $1.95, then $2.01 |
+| 25 Wikipedia articles with a contradiction that people verified ([ContraDoc](https://github.com/ddhruvkr/CONTRADOC)) | 24, then 23 of 25 found | $3.45, then $3.48, both rows together |
+| 25 Wikipedia articles without a known one | 7, then 8 got a finding. All but one are real inconsistencies in the text; that one is arguable | |
+
+One cheaper model instead of two (`--model claude-sonnet-5-6`) found 20 of the 25 in the articles, for $1.55. 6 of the articles without a known one got a finding, all of them real.
+One run in January 2027.
 
 Read these numbers with care too:
 
-- The sets are small and the runs were not repeated (`--run 2` does that, see [the protocol](https://github.com/ninja7v/docsistent/blob/main/docs/benchmarks.md)): 17 of 17 is compatible with missing one in six.
+- The sets are small, and the first row was not repeated (`--run 2` does that, see [the protocol](https://github.com/ninja7v/docsistent/blob/main/docs/benchmarks.md)): 17 of 17 is compatible with missing one in six.
 - Maintainers correct what somebody noticed, so harder contradictions are missing from the first set.
   Most of its projects are young, and some corrections may have been found with an AI.
 - One label was corrected after the first run: the finding was right, but quoted another line than the label.
-- Whether the 7 findings and the other 30 in the first set are real was only checked by reading them, with an AI, not by independent people.
+- Whether the findings in the last row and the other 30 in the first set are real was only checked by reading them, with an AI, not by independent people.
 - The models may have seen these texts in training.
 
 ### On pictures
@@ -459,6 +465,17 @@ The author of this test looked at the pictures behind every error, so this part 
   The three misses are real: small differences, counting many peaks, and distances between clouds of points.
 
 So check findings about dense charts yourself, also confirmed ones.
+
+SVG drawings are read without a model. 15 of them from public documentation were each put in a page with one sentence, written by the author of the test after looking at the drawing.
+One run in January 2027, for $0.57:
+
+| Version | Wrong sentences found | False alarms |
+|---|---|---|
+| Comparing what the lines connect | 8 of 8 | 0 of 7 |
+| Comparing only the texts, as before | 6 of 8 | 0 of 7 |
+
+These are drawings whose lines could be read. Where they stay unclear, only the texts help.
+Some pages were about the same subject, so a wrong sentence could also be noticed through another page.
 
 ### On planted mistakes
 

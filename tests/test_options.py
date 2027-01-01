@@ -274,6 +274,7 @@ def test_reading_size_follows_the_model():
     assert reading_size("kimi", "kimi-k3") is None  # not the newest
     assert reading_size("openai-compatible", "qwen4-max") is None  # the server decides
     assert reading_size("ollama", "qwen4-max") == 40_000  # an ordinary computer
+    assert reading_size("antigravity", "gemini-helium") == 150_000  # it cuts longer messages
     assert reading_size("codex", "gpt-6.3-astra") is None  # the agent decides
 
 

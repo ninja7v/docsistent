@@ -86,6 +86,7 @@ MODELS = {
     "glm-5.3-flashx": Model(1_000_000, images=True),
 }
 OLLAMA_CHARS = 40_000  # what a small model can read on an ordinary computer
+ANTIGRAVITY_CHARS = 150_000  # below agents.ANTIGRAVITY_BYTES, with room for the instructions and for accents
 CHARS_PER_TOKEN = 1.5  # English has 2.5 to 4, but tables and code have fewer, and the answer needs room too
 AT = "\uff20"  # a wide @, which models read as @ and programs do not
 SEES = ("api", "cli")  # backends that can be sent pictures
@@ -117,6 +118,8 @@ def reading_size(backend: str, model: str | None) -> int | None:
         model = model or DEFAULT_MODEL
     elif backend == "ollama":
         return OLLAMA_CHARS
+    elif backend == "antigravity":
+        return ANTIGRAVITY_CHARS
     elif backend in agents.AGENTS or backend == "openai-compatible":
         return None
     known = _known(model)

@@ -342,6 +342,15 @@ def test_cut_answers_and_cut_prompts_are_refused(server):
         llm.ask("s", "word " * 40_000, SCHEMA)
 
 
+def test_text_that_antigravity_would_cut_is_not_sent(agent):
+    calls = agent(ANSWERS["antigravity"])
+    llm = LLM("antigravity")
+    assert llm.ask("s", "x" * 189_000, SCHEMA) == GOOD
+    with pytest.raises(LLMError, match="batch-chars"):
+        llm.ask("s", "\u4e2d" * 64_000, SCHEMA)  # the limit is in bytes
+    assert len(calls) == 1
+
+
 def test_ollama_gets_enough_room_for_the_text(server):
     done = {"message": {"content": TEXT, "thinking": "hm"}, "done_reason": "stop"}
     server["replies"] = [(200, done | {"prompt_eval_count": 20, "eval_count": 7})]

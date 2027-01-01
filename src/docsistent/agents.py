@@ -3,8 +3,10 @@
 The documents are untrusted, and an agent with a shell could be talked into using it. The options that look
 right do not always work: `grok --tools ""` and Gemini's `tools.core: []` leave everything on. The ones below
 were checked by looking at the requests the real programs send (Codex 0.180, Gemini CLI 0.74, OpenCode 1.19
-and 2.6, Grok Build 1.0, Copilot 1.0, Kimi Code 2.11, OpenClaw 2026.12, Hermes 1.1), except for Antigravity, which
-follows its documentation. Check again when changing them. File references (@path) are handled in llm.
+and 2.7, Grok Build 1.0, Copilot 1.0, Kimi Code 2.11, OpenClaw 2026.12, Hermes 1.1). Antigravity 1.6 still offers
+its tools to the model; its own records show that it denied a command and the reading of a file. Codex still offers
+apply_patch, which the read-only sandbox blocks, and some tools that reach no files.
+Check again when changing them. File references (@path) are handled in llm.
 
 Text never goes on the command line, which is limited in length and interpreted by cmd.exe for npm programs.
 """
@@ -28,6 +30,7 @@ from .errors import LLMError, failure
 from .safe import which
 
 TIMEOUT = 1800
+ANTIGRAVITY_BYTES = 190_000  # it cuts a message after 192,000 without an error, seen in version 1.6.7
 
 
 @dataclass
@@ -114,7 +117,10 @@ def _read_gemini(out, folder):
 
 def _antigravity(system, prompt, schema, effort):
     rules = [f"{x}(*)" for x in ("command", "unsandboxed", "read_file", "write_file", "read_url", "execute_url", "mcp")]
-    message = {"event": "user", "message": {"content": f"{system}\n\n{prompt}"}}
+    text = f"{system}\n\n{prompt}"
+    if (size := len(text.encode())) > ANTIGRAVITY_BYTES:
+        raise LLMError(f"Antigravity would cut this text of {size:,} bytes; lower --batch-chars")
+    message = {"event": "user", "message": {"content": text}}
     return Call(
         [
             "--input-format",

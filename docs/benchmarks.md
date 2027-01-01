@@ -36,7 +36,7 @@ The best judges are people who know the subject and do not know which model or v
 
 ## Another model or provider
 
-Accuracy has only been measured with Claude. A result for another model should have these lines, each with its run:
+Accuracy has been measured with Claude, and in one run with Codex (`gpt-6-luna`), which found 12 of the 25 contradictions in `articles`. A result for another model should have these lines, each with its run:
 
 | | |
 |---|---|
