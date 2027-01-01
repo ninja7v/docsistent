@@ -50,6 +50,40 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv run --locked --python ${{ matrix.python }} pytest
+  llama:  # a real llama-server of llama.cpp with a tiny model, both of a fixed version
+    needs: quick
+    if: needs.quick.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BUILD: b13865
+      BUILD_SHA: ddd9c07014aaf3c89a2875bd7c1bf7049552616146c5fcf6900aa45b988e8ba3
+      MODEL: https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF/resolve/afe8ad3577aa22500b3cd1c880f153b3b0e1cae8/Qwen3-0.6B-Q4_0.gguf
+      MODEL_SHA: da2572f16c06133561ce56accaa822216f2391ef4d37fba427801cd6736417d4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/llama
+          key: llama-${{ env.BUILD_SHA }}-${{ env.MODEL_SHA }}
+      - name: Start llama-server
+        run: |
+          mkdir -p ~/llama && cd ~/llama
+          get() { [ -f "$1" ] || curl -fsSL --retry 3 -o "$1" "$2"; echo "$3  $1" | sha256sum -c; }
+          get server.tar.gz "https://github.com/ggml-org/llama.cpp/releases/download/$BUILD/llama-$BUILD-bin-ubuntu-x64.tar.gz" "$BUILD_SHA"
+          get model.gguf "$MODEL" "$MODEL_SHA"
+          mkdir -p "$RUNNER_TEMP/llama" && tar xzf server.tar.gz --strip-components=1 -C "$RUNNER_TEMP/llama"
+          nohup "$RUNNER_TEMP/llama/llama-server" -m model.gguf -c 16384 --temp 0 --reasoning-budget 200 \
+            --api-key test --host 127.0.0.1 --port 8080 > "$RUNNER_TEMP/llama.log" 2>&1 &
+          curl -fsS --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8080/health
+      - run: uv run --locked pytest tests/test_llama_server.py -rs
+        env:
+          DOCSISTENT_TEST_LLAMA: http://127.0.0.1:8080/v1
+      - if: failure()
+        run: tail -n 100 "$RUNNER_TEMP/llama.log"
   action:  # as others use it, but without a key
     needs: quick
     if: needs.quick.outputs.code == 'true'

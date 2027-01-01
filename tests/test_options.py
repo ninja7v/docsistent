@@ -8,6 +8,7 @@ import pytest
 from test_pipeline import DOCS, Fake
 
 import docsistent.cli as cli
+from docsistent import chat
 from docsistent import prompts as P
 from docsistent.baseline import Baseline
 from docsistent.config import options
@@ -386,5 +387,10 @@ def test_the_size_of_a_local_model_decides_how_it_is_asked(run, monkeypatch):
         return small("--backend", "ollama", "--model", model, *args)
 
     assert ollama("tiny") and ollama("unknown") and not ollama("large") and not ollama("large:cloud")
+    served = {"tiny": chat.Llama(sizes["tiny"], 32_768, "f"), "large": chat.Llama(sizes["large"], 32_768, "f")}
+    monkeypatch.setattr("docsistent.chat.llama", lambda name, url, model: served.get(model))
+    other = ("--backend", "openai-compatible", "--base-url", "http://127.0.0.1:1/v1", "--model")
+    assert small(*other, "tiny") and not small(*other, "large") and not small(*other, "unknown")
+    monkeypatch.setattr("docsistent.chat.llama", lambda name, url, model: None)
     assert ollama("large", "--small-model") and not ollama("tiny", "--no-small-model")
     assert not small() and not small("--model", "claude-haiku-5-5")

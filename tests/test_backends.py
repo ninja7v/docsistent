@@ -13,7 +13,7 @@ import pytest
 
 import docsistent.agents as agents
 from docsistent import chat
-from docsistent.llm import BACKENDS, INT, LLM, STR, LLMError, Unavailable, arr, obj
+from docsistent.llm import BACKENDS, INT, LLM, STR, LLMError, Unavailable, arr, obj, reading_size
 
 SCHEMA = obj(x=STR, n=arr(INT))
 GOOD = {"x": "ok", "n": [1]}
@@ -260,13 +260,19 @@ def test_run_stops_the_whole_process_tree(tmp_path):
 
 @pytest.fixture
 def server(monkeypatch):
-    state = {"replies": [], "requests": []}
+    state = {"replies": [], "requests": [], "models": [(200, {"data": [{"id": "m", "owned_by": "someone"}]})]}
 
     class H(BaseHTTPRequestHandler):
+        def do_GET(self):  # what llama-server tells about its models; others have no "meta"
+            status, data = state["models"].pop(0) if len(state["models"]) > 1 else state["models"][0]
+            self.answer(status, data)
+
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["content-length"])))
             state["requests"].append((self.path, self.headers.get("authorization"), body))
-            status, data = state["replies"].pop(0) if len(state["replies"]) > 1 else state["replies"][0]
+            self.answer(*(state["replies"].pop(0) if len(state["replies"]) > 1 else state["replies"][0]))
+
+        def answer(self, status, data):
             data = json.dumps(data).encode()
             self.send_response(status)
             self.send_header("content-length", str(len(data)))
@@ -391,7 +397,7 @@ def test_ollama_tells_how_likely_yes_is(server, tmp_path):
     server["replies"] = [said(("No", 0.0))]
     assert llm.odds("s", "q") < -10
     server["replies"] = [(200, {"message": {"content": "Yes"}})]
-    with pytest.raises(LLMError, match="update Ollama"):
+    with pytest.raises(LLMError, match="update the server"):
         llm.odds("s", "r")
 
 
@@ -400,6 +406,72 @@ def test_ollama_tells_the_size_of_a_model(server):
     assert chat.parameters(server["url"], "m") == 4_647_450_147
     assert server["requests"][0][0] == "/api/show" and server["requests"][0][2] == {"model": "m"}
     assert chat.parameters(server["url"], "other") is None
+
+
+def gguf(name="m", parameters=4_600_000_000, context=32_768, size=1):
+    meta = {"n_params": parameters, "n_ctx": context, "size": size, "ftype": "Q4_0"}
+    return {"id": name, "aliases": [name], "owned_by": "llamacpp", "meta": meta}
+
+
+def test_llama_server_tells_what_its_model_can_do(server):
+    server["models"] = [(503, {"error": {"message": "Loading model"}}), (200, {"data": [gguf()]})]
+    served = chat.llama("openai-compatible", server["url"], "any name")
+    assert (served.parameters, served.context) == (4_600_000_000, 32_768)
+    assert reading_size("openai-compatible", "any name", server["url"]) == (32_768 - 8192) * 1.5
+    server["models"] = [(200, {"data": [gguf("a", 1), gguf("b", 2, 10_000_000)]})]
+    assert chat.llama("openai-compatible", server["url"], "b").parameters == 2
+    assert reading_size("openai-compatible", "b", server["url"]) == 600_000  # more at once finds less
+    assert chat.llama("openai-compatible", server["url"], "c") is None
+    assert chat.llama("openai", server["url"], "a") is None
+
+
+def test_a_model_that_llama_server_has_not_loaded_is_not_taken_for_another(server):
+    asleep = {"id": "large", "owned_by": "llamacpp", "status": {"value": "unloaded"}}
+    server["models"] = [(200, {"data": [asleep, gguf("tiny")]})]
+    assert chat.llama("openai-compatible", server["url"], "large") is None
+    assert chat.llama("openai-compatible", server["url"], "tiny")
+
+
+@pytest.mark.parametrize("models", [(200, {"data": [{"id": "m"}]}), (200, []), (404, {}), (503, {"error": "busy"})])
+def test_other_servers_are_asked_as_before(server, models):
+    server["models"], server["replies"] = [models], [reply()]
+    llm = LLM("openai-compatible", "m", None, server["url"])
+    assert llm.ask("s", "p", SCHEMA, "low") == GOOD and not llm.gives_odds
+    assert not {"reasoning_effort", "max_tokens"} & set(server["requests"][0][2])
+    assert reading_size("openai-compatible", "m", server["url"]) is None
+
+
+def test_llama_server_does_not_think_about_simple_questions(server):
+    server["models"], server["replies"] = [(200, {"data": [gguf()]})], [reply()]
+    llm = LLM("openai-compatible", "m", None, server["url"])
+    llm.ask("s", "p", SCHEMA, "low")
+    llm.ask("s", "p", SCHEMA, "medium")
+    (_, _, low), (_, _, medium) = server["requests"]
+    assert (
+        low["reasoning_effort"] == "none"
+        and low["max_tokens"] < medium["max_tokens"]
+        and "reasoning_effort" not in medium
+    )
+    first = [{"token": "Yes", "logprob": -0.1}, {"token": "No", "logprob": -3.0}]
+    server["replies"] = [(200, {"choices": [{"logprobs": {"content": [{"top_logprobs": first}]}}]})]
+    assert llm.gives_odds and llm.odds("s", "p") == pytest.approx(2.9, abs=0.01)
+
+
+def test_another_file_in_llama_server_gets_new_answers(server, tmp_path):
+    """The name in --model can stay the same."""
+    server["replies"] = [reply()]
+    for size in (1, 2, 2):
+        chat.llama.cache_clear()
+        server["models"] = [(200, {"data": [gguf(size=size)]})]
+        LLM("openai-compatible", "m", tmp_path, server["url"]).ask("s", "p", SCHEMA)
+    assert len(server["requests"]) == 2
+
+
+def test_a_text_that_is_too_long_for_llama_server(server):
+    text = "request (24009 tokens) exceeds the available context size (4096 tokens), try increasing it"
+    server["replies"] = [(400, {"error": {"message": text}})]
+    with pytest.raises(LLMError, match=r"24009 tokens.*larger context"):
+        LLM("openai-compatible", "m", None, server["url"]).ask("s", "p", SCHEMA)
 
 
 def test_chat_setup_errors(monkeypatch):

@@ -88,6 +88,7 @@ MODELS = {
 # With fewer parameters a model is asked short questions, see pairs.py. Measured are only Gemma 4 E2B (4.6 billion),
 # which finds more that way, and Claude Haiku 5.5, which finds less. So where this changes is a guess.
 SMALL = 15_000_000_000
+READ_CHARS = 600_000  # what is read at once, if nothing better is known
 OLLAMA_CHARS = 40_000  # what a small model can read on an ordinary computer
 ANTIGRAVITY_CHARS = 150_000  # below agents.ANTIGRAVITY_BYTES, with room for the instructions and for accents
 CHARS_PER_TOKEN = 1.5  # English has 2.5 to 4, but tables and code have fewer, and the answer needs room too
@@ -112,7 +113,7 @@ def _content(prompt: str, images: list[bytes]) -> list[dict]:
     ] + [{"type": "text", "text": prompt}]
 
 
-def reading_size(backend: str, model: str | None) -> int | None:
+def reading_size(backend: str, model: str | None, base_url: str | None = None) -> int | None:
     """How many characters the model can read at once, if that is not the usual number.
 
     Coding agents and local servers set limits of their own, whatever the model can do.
@@ -123,6 +124,9 @@ def reading_size(backend: str, model: str | None) -> int | None:
         return OLLAMA_CHARS
     elif backend == "antigravity":
         return ANTIGRAVITY_CHARS
+    elif served := chat.llama(backend, base_url, model):
+        room = max(served.context - chat.ANSWER_TOKENS, served.context // 2)  # the rest is for the answer
+        return min(READ_CHARS, int(room * CHARS_PER_TOKEN))
     elif backend in agents.AGENTS or backend == "openai-compatible":
         return None
     known = _known(model)
@@ -263,6 +267,8 @@ class LLM:
             raise LLMError(f"pictures cannot be sent with --backend {self.backend}")
         if self.backend not in ("api", "cli"):
             parts += [self.backend, self.base_url]
+            if served := chat.llama(self.backend, self.base_url, model):
+                parts.append(served.file)
         key = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
         file = self.cache / f"{key}.json" if self.cache else None
         if file and file.exists():
@@ -306,7 +312,7 @@ class LLM:
 
     @property
     def gives_odds(self) -> bool:
-        return self.backend == "ollama"
+        return self.backend == "ollama" or bool(chat.llama(self.backend, self.base_url, self.model))
 
     def odds(self, system: str, prompt: str) -> float:
         """How much likelier yes is than no. Much faster than an answer in words, but only some servers can tell."""
@@ -322,7 +328,7 @@ class LLM:
         if self.backend in agents.AGENTS:
             return parse(agents.call(self.backend, self._exe, model, system, prompt, schema, effort), schema)
         if schema is ODDS:
-            return {"odds": chat.odds(self.base_url, model, system, prompt)}
+            return {"odds": chat.odds(self.backend, self.base_url, model, system, prompt)}
         text, usage = chat.call(self.backend, self.base_url, model, system, prompt, schema, effort)
         with self._lock:
             self.tokens[0] += usage.get("prompt_tokens") or 0

@@ -18,6 +18,8 @@ from .safe import open_without_redirects
 WAIT = 5  # seconds before the first new attempt when a server is busy
 TIMEOUT = 1800
 ANSWER_TOKENS = 8192  # room for thinking and the answer in a local model
+LOADING = 60  # how often llama-server is asked again while it loads a model
+LONGEST_THOUGHT = 4 * ANSWER_TOKENS  # with the answer; otherwise llama-server goes on until its context is full
 LONGEST_ANSWER = ANSWER_TOKENS  # to simple questions: small models can repeat themselves for ever
 
 
@@ -87,12 +89,10 @@ def call(
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
         "response_format": fmt if p.enforces_schema else {"type": "json_object"},
     }
-    headers = {"Content-Type": "application/json", "User-Agent": "docsistent"}
-    key = os.environ.get(p.key) if p.key else None
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
-    url = f"{(base_url or p.url).rstrip('/')}/chat/completions"
-    data = _post(name, urllib.request.Request(url, json.dumps(body).encode(), headers))
+    if llama(name, base_url, model):  # others may refuse what they do not know
+        low = {"reasoning_effort": "none", "max_tokens": LONGEST_ANSWER}
+        body |= low if effort == "low" else {"max_tokens": LONGEST_THOUGHT}
+    data = _post(name, _request(name, base_url, "/chat/completions", body))
     try:
         choice = data["choices"][0]
         text, stop = choice["message"].get("content") or "", choice.get("finish_reason")
@@ -108,6 +108,50 @@ def call(
             "Lower --batch-chars or give the model a larger context"
         )
     return text, usage
+
+
+def _request(name: str, base_url: str | None, path: str, body: dict | None = None) -> urllib.request.Request:
+    p = PROVIDERS[name]
+    headers = {"Content-Type": "application/json", "User-Agent": "docsistent"}
+    if p.key and (key := os.environ.get(p.key)):
+        headers["Authorization"] = f"Bearer {key}"
+    data = None if body is None else json.dumps(body).encode()
+    return urllib.request.Request((base_url or p.url).rstrip("/") + path, data, headers)
+
+
+@dataclass(frozen=True)
+class Llama:
+    """A model in llama-server, the server of llama.cpp."""
+
+    parameters: int
+    context: int  # tokens for one question and its answer
+    file: str  # the name in --model can be anything, so this tells models apart
+
+
+@lru_cache
+def llama(name: str, base_url: str | None, model: str | None) -> Llama | None:
+    """What llama-server tells about its model. None for all other servers, or if none runs."""
+    if name != "openai-compatible" or not base_url:
+        return None
+    for _ in range(LOADING):
+        try:
+            with open_without_redirects(_request(name, base_url, "/models"), timeout=10) as r:
+                served = json.loads(r.read())["data"]
+            named = [x for x in served if model in (x["id"], *(x.get("aliases") or ()))]
+            if len(served) > 1 and not named:
+                return None
+            x = (named or served)[0]  # with one model, the server takes any name for it
+            if x.get("owned_by") != "llamacpp":
+                return None
+            size = (x["id"], *(x["meta"].get(k) for k in ("n_params", "size", "ftype")))
+            return Llama(int(x["meta"]["n_params"]), int(x["meta"]["n_ctx"]), " ".join(map(str, size)))
+        except urllib.error.HTTPError as e:
+            if e.code != 503 or b"Loading model" not in e.read():
+                return None
+            time.sleep(WAIT)
+        except (OSError, http.client.HTTPException, ValueError, LookupError, TypeError, AttributeError):
+            return None
+    return None
 
 
 def _ollama(base_url: str | None, model: str, system: str, prompt: str, schema: dict, effort: str) -> tuple[str, dict]:
@@ -155,28 +199,31 @@ def _ask_ollama(base_url: str | None, body: dict) -> dict:
     return _post("ollama", urllib.request.Request(url, json.dumps(body).encode(), headers))
 
 
-def odds(base_url: str | None, model: str, system: str, prompt: str) -> float:
+def odds(name: str, base_url: str | None, model: str, system: str, prompt: str) -> float:
     """How much likelier the model answers yes than no, as a logarithm. Takes one token instead of a whole answer."""
     body = {
         "model": model,
         "stream": False,
-        "think": False,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
         "logprobs": True,
         "top_logprobs": 10,
-        "truncate": False,
-        "options": {"num_ctx": 2 * ANSWER_TOKENS, "temperature": 0, "num_predict": 1},
     }
-    data = _ask_ollama(base_url, body)
+    if name == "ollama":
+        options = {"num_ctx": 2 * ANSWER_TOKENS, "temperature": 0, "num_predict": 1}
+        data = _ask_ollama(base_url, body | {"think": False, "truncate": False, "options": options})
+    else:
+        body |= {"reasoning_effort": "none", "temperature": 0, "max_tokens": 1}
+        data = _post(name, _request(name, base_url, "/chat/completions", body))
     try:
-        first = data["logprobs"][0]["top_logprobs"]
+        tokens = data["logprobs"] if name == "ollama" else data["choices"][0]["logprobs"]["content"]
+        first = tokens[0]["top_logprobs"]
         said = {"yes": 0.0, "no": 0.0}
         for x in first:
             word = x["token"].strip().lower()
             if word in said:
                 said[word] += math.exp(x["logprob"])
     except (KeyError, IndexError, TypeError) as e:
-        raise NoOdds("ollama sent no probabilities: update Ollama") from e
+        raise NoOdds(f"{name} sent no probabilities: update the server") from e
     if not any(said.values()):
         raise NoOdds("the model answered neither yes nor no")
     return math.log((said["yes"] + 1e-6) / (said["no"] + 1e-6))
@@ -191,6 +238,8 @@ def _post(name: str, req: urllib.request.Request) -> dict:
             if 300 <= e.code < 400:
                 raise LLMError(f"{name} {e.reason}; not followed, to protect the API key. Check --base-url") from e
             message = f"{name} API error {e.code}: {_message(e.read())}"
+            if "context size" in message:  # what llama-server says
+                message += ". Start the server with a larger context (-c), or lower --batch-chars for a large model"
             if e.code in (401, 402, 403):
                 raise Unavailable(message) from e
             err = failure(message) if e.code == 429 else LLMError(message)

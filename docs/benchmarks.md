@@ -102,6 +102,10 @@ Articles are not software documentation. With the planted errors of `bench/bench
 
 So `--small-model` is only for models that fail at long texts.
 
+With a model in llama.cpp, use `--backend openai-compatible --base-url http://127.0.0.1:8080/v1`. In January 2027, Gemma 4
+E2B (`Q4_0`) took about 3 minutes per article that way on a GTX 1650 with 4 GB, so only 3 articles were tried, without a
+failed call. These are too few to compare it with Ollama.
+
 `bench/combined.py` has generated rules, where several are impossible together, and twins where they are not. They are
 made for a solver, so they show what it can add, not how often real documents need it. Right answers:
 

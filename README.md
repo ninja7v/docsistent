@@ -55,6 +55,7 @@ docsistent docs/ --dry-run      # see what a full check would read, and roughly 
 | Gemini CLI | `docsistent docs/ --backend gemini-cli` |
 | Kimi Code | `docsistent docs/ --backend kimi-code` |
 | A local model in Ollama | `docsistent docs/ --backend ollama --model gemma4:e4b` |
+| A local model in llama.cpp | see [Local models with llama.cpp](#local-models-with-llamacpp) |
 | An API key, or another tool | see [Choosing a model](#choosing-a-model) |
 
 The coding tools use the login you already have, so there is no key to set up.
@@ -161,10 +162,10 @@ how much is read at once, whether a second model reads along, whether pictures a
 | `--passes 2` | Reads several times in different orders. In our tests this found hardly more, and brought more false suspicions. |
 | `--mode deep` | Also translates every claim and lets the solver search. Slow and costly, little extra. |
 | `--fail-on gap` | Least serious verdict that makes the exit code 1: `contradiction` (default), `gap` (includes broken links; default with `--mode links`), `ambiguous`, `never`. |
-| `--batch-chars N` | Characters read at once, 600,000 by default. The newest models of most providers get more, 1.5 for every token they accept: about 1,500,000 for a limit of 1 million tokens. This does not apply to coding agents other than Claude Code. Antigravity gets 150,000, because it cuts longer messages. Ollama gets 40,000, which an ordinary computer can manage. Raise it if your model can read more, lower it if it has a small context. |
+| `--batch-chars N` | Characters read at once, 600,000 by default. The newest models of most providers get more, 1.5 for every token they accept: about 1,500,000 for a limit of 1 million tokens. This does not apply to coding agents other than Claude Code. Antigravity gets 150,000, because it cuts longer messages. Ollama gets 40,000, which an ordinary computer can manage, and llama.cpp what the context of the server allows. Raise it if your model can read more, lower it if it has a small context. |
 | `--compare related` | How [large sets](#checking-many-documents-together) are compared: `all`, `related` or `auto` (default), which takes the one that sends less text. |
 | `--second-reader MODEL` | Another model of the same provider that also reads everything, because two models miss different things. `none` switches it off. Only the default Claude model has one by default. |
-| `--small-model` | Asks many short questions instead of a few long ones, for models that cannot manage long texts. On by default only for models in Ollama with fewer than 15 billion parameters. Larger models find more without it. |
+| `--small-model` | Asks many short questions instead of a few long ones, for models that cannot manage long texts. On by default only for models in Ollama and llama.cpp with fewer than 15 billion parameters. Larger models find more without it. |
 | `--check-urls` | Also requests the web addresses that local files link to. Only the answers 404 and 410 count as broken; other failures are mentioned on the terminal. |
 | `--accept-cost` | Allows a large check with an API key: over 1,000,000 characters to read, it is refused until you agree, because the owner of the key pays for it. Not accepted from `pyproject.toml`. |
 | `--no-images` | Does not read the pictures, which Claude does by default, see [below](#comparing-pictures-with-the-text). |
@@ -333,7 +334,7 @@ Without the option (`auto`), docsistent uses Claude and never picks another prov
 | Backend | Uses | Needs |
 |---|---|---|
 | `ollama` | local models | a running Ollama and `--model` |
-| `openai-compatible` | any other server with the OpenAI chat format | `--base-url`, `--model`, and `DOCSISTENT_API_KEY` if it wants a key |
+| `openai-compatible` | [llama.cpp](#local-models-with-llamacpp), and any other server with the OpenAI chat format | `--base-url`, `--model`, and `DOCSISTENT_API_KEY` if it wants a key |
 
 ```sh
 docsistent docs/ --backend deepseek --model deepseek-v4-pro   # with DEEPSEEK_API_KEY set
@@ -345,6 +346,31 @@ Good to know:
   A small model can miss half of what Claude finds.
   Run the [benchmark](#how-well-it-works) with yours before you rely on it; results are welcome as an [issue](https://github.com/ninja7v/docsistent/issues).
 - Run the tool only in folders you trust as much as their documents: a repository can bring its own `pyproject.toml` options and baseline, and so hide findings.
+
+### Local models with llama.cpp
+
+Start `llama-server` of [llama.cpp](https://github.com/ggml-org/llama.cpp) with a GGUF model, from Hugging Face or from a file (`-m model.gguf`), and give docsistent its address:
+
+```sh
+llama-server -hf ggml-org/gemma-4-E4B-it-GGUF:Q4_0 -c 32768
+docsistent docs/ --backend openai-compatible --base-url http://127.0.0.1:8080/v1 --model local
+```
+
+Docsistent asks the server for the size of the model and its context, and chooses `--small-model` and `--batch-chars` from that.
+The name in `--model` can be anything if the server has only one model.
+
+Which model to take:
+
+| File | Size | For |
+|---|---|---|
+| Gemma 4 E2B, `Q4_0` | 2.8 GB | trying it out on 4 GB of graphics memory; misses about half of the contradictions |
+| Gemma 4 E4B, `Q4_0` | 4.6 GB | 8 GB of graphics memory |
+| the largest model that fits, in 4 bits | | everything else; from 15 billion parameters on it reads long texts at once |
+
+- Only E2B was measured (see [what the solver adds](#on-mistakes-that-were-not-made-for-it)), with Ollama. The rest follows the usual rule that a larger model in 4 bits is better than a smaller one in 8 bits.
+- E2B wrote 48 tokens per second in `Q4_0` and 31 in `Q8_0` on a card with 4 GB. Whether `Q8_0` finds more was not measured.
+- Give the server a context (`-c`) of at least 16384 tokens, and more for models that read long texts: 131072 is enough for 180,000 characters at once.
+  A text that is too long is refused with an error, not cut.
 
 <details>
 <summary><b>More about single tools and local models</b></summary>

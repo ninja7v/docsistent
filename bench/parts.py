@@ -185,6 +185,7 @@ def main() -> None:
     p.add_argument("set", choices=("fetch", "dev", "test"))
     p.add_argument("--backend", default="ollama")
     p.add_argument("--model")
+    p.add_argument("--base-url")
     p.add_argument("--limit", type=int)
     p.add_argument("--workers", type=int, default=1)
     p.add_argument("--max-calls", type=int)
@@ -195,8 +196,8 @@ def main() -> None:
         return fetch()
     articles = json.loads((REAL / f"{a.set}.json").read_text(encoding="utf-8"))[: a.limit]
     cache = WORK / "answers"
-    llm = (Saved if a.saved else Quick)(a.backend, a.model, cache, max_calls=a.max_calls)
-    if a.backend == "ollama":
+    llm = (Saved if a.saved else Quick)(a.backend, a.model, cache, a.base_url, a.max_calls)
+    if a.backend in ("ollama", "openai-compatible"):
         chat.LONGEST_ANSWER = 2000  # the articles are short, and small models can repeat themselves
     results = []
     with ThreadPoolExecutor(a.workers) as pool:

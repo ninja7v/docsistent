@@ -161,7 +161,7 @@ def parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="ask many short questions instead of a few long ones: read in short parts, compare similar statements "
-        "two by two, and ask again about every suspicion (default: with the smaller models in Ollama)",
+        "two by two, and ask again about every suspicion (default: with the smaller models in Ollama and llama.cpp)",
     )
     p.add_argument(
         "--images",
@@ -216,7 +216,7 @@ def parser() -> argparse.ArgumentParser:
         "--batch-chars",
         type=int,
         metavar="N",
-        help=f"characters read at once (default {READ_CHARS}, more for models known to manage it, less for Ollama); "
+        help=f"characters read at once (default {READ_CHARS}, more for models known to manage it, less for local); "
         "lower it for models with a small context",
     )
     p.add_argument(
@@ -277,7 +277,7 @@ def _reading(a: argparse.Namespace) -> tuple[int, tuple[str | None, ...]]:
     if not re.fullmatch(r"\w[\w./:@\-\[\]]*", second):  # it is passed to other programs, and can come from a repository
         raise LLMError(f"unexpected characters in the model name {second!r}")
     readers = (None,) if second == "none" or _small(a) else (None, second)
-    size = a.batch_chars or min(reading_size(a.backend, m or a.model) or READ_CHARS for m in readers)
+    size = a.batch_chars or min(reading_size(a.backend, m or a.model, a.base_url) or READ_CHARS for m in readers)
     return max(2000, size), readers
 
 
@@ -296,6 +296,8 @@ def _small(a: argparse.Namespace) -> bool:
     """Whether to ask many short questions. Unless the user decides, only for small models on their own computer."""
     if a.small_model is not None:
         return a.small_model
+    if served := chat.llama(a.backend, a.base_url, a.model):
+        return served.parameters < SMALL
     if chosen(a.backend) != "ollama" or not a.model or a.model.endswith("cloud"):
         return False
     return (chat.parameters(a.base_url, a.model) or 0) < SMALL
@@ -322,7 +324,8 @@ def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
             f"For a small model: {small.parts:,} short readings and {small.pairs:,} pairs of statements to compare, "
             f"{small.calls:,} small calls or more, {sent:,} characters in total.",
         ]
-        if small.calls > SMALL_CALLS and a.max_calls is None and chosen(a.backend) != "ollama":
+        own = chosen(a.backend) == "ollama" or chat.llama(a.backend, a.base_url, a.model)
+        if small.calls > SMALL_CALLS and a.max_calls is None and not own:
             out.append(f"That is over the limit of {SMALL_CALLS}, so the check needs a limit of your own: --max-calls.")
     else:
         batches = checker.batches(docs)

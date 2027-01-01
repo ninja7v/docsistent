@@ -20,13 +20,12 @@ from . import prompts as P
 from .document import LONG_LINE, Chunk, Doc, chunk, locate, nearest, width, wrapped
 from .excerpt import excerpt, folded
 from .links import BrokenLink, check_links
-from .llm import LLMError, Unavailable
+from .llm import READ_CHARS, LLMError, Unavailable
 from .logic import Conflict, Rule, RuleError, Theory, Var
 from .pairs import TOGETHER, Statement, holds, pairs, sentences, statements, suspicious
 from .related import SHARE, with_excerpts
 
 CLAIMS_PER_GROUPING = 500
-READ_CHARS = 600_000
 SMALL_CALLS = 500  # with a small model, unless it runs on this computer
 BILLED_CHARS = 1_000_000  # sent for reading, about 300,000 tokens: more than this can cost several dollars
 MAX_GROUP = 25
