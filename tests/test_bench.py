@@ -66,6 +66,7 @@ def test_saved_answers_never_lead_to_a_paid_call(tmp_path, monkeypatch):
 def test_repeated_runs_keep_their_answers_apart(tmp_path, monkeypatch):
     labelled = script("labelled")
     monkeypatch.setattr(labelled, "WORK", tmp_path)
+    monkeypatch.setattr("docsistent.safe.shutil.which", lambda name: "claude")
     asked = []
     monkeypatch.setattr(labelled.cli, "main", asked.append)
     for run in (1, 2):

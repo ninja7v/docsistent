@@ -8,7 +8,7 @@ from docsistent.llm import LLMError, Unavailable
 from docsistent.logic import Conflict, Rule, Theory, Var
 from docsistent.pipeline import Checker, Claim, Evidence, Finding, Result, TooLarge, merge
 from docsistent.related import Index
-from docsistent.report import FORMATS, basis
+from docsistent.report import FORMATS, basis, markdown, text
 
 DOCS = [
     Doc("a.md", ["# Client", "The default timeout is 30 seconds."]),
@@ -95,7 +95,9 @@ def test_proof_translation_does_not_reveal_the_suspicion():
             prompts.append((system, prompt))
             if system == P.FORMALISE:
                 return {
-                    "variables": [{"name": "t", "sort": "int", "values": [], "closed": False, "meaning": ""}],
+                    "variables": [
+                        {"name": "t", "sort": "int", "values": [], "closed": False, "meaning": "wait in ```\nseconds"}
+                    ],
                     "rules": [
                         {"claim": 1, "when": "True", "then": "t == 30"},
                         {"claim": 2, "when": "True", "then": "t == 60"},
@@ -103,8 +105,11 @@ def test_proof_translation_does_not_reveal_the_suspicion():
                 }
             return super().ask(system, prompt, schema, *a, **k)
 
-    (f,) = Checker(Spy()).run(DOCS).findings
+    result = Checker(Spy()).run(DOCS)
+    (f,) = result.findings
     assert f.proved and f.smt2 and f.evidence[1].rules == ["True -> t == 60"]
+    assert f.names == {"t": "wait in ``` seconds"} and "t: wait in" in text(result, verbose=True)
+    assert "````text\nstatement 1: True -> t == 30\nstatement 2: True -> t == 60\n\nt: wait in" in markdown(result)
     assert not any("differ" in p for s, p in prompts if s == P.FORMALISE)
 
 
@@ -300,6 +305,15 @@ def test_grouping_large_sets_covers_every_pair(monkeypatch):
 
 def ev(*lines):
     return [Evidence("a", n, n, "q") for n in lines]
+
+
+def test_merged_findings_do_not_mix_their_logic():
+    def found(rule, meaning, *lines):
+        evidence = [Evidence("a", n, n, "q", [rule], True) for n in lines]
+        return Finding(evidence, {"solver"}, rule, proved=True, names={"t": meaning})
+
+    (f,) = merge([found("t == 1", "timeout", 1, 2), found("t == 5", "number of threads", 1, 2, 9)])
+    assert f.names == {"t": "timeout"} and [e.rules for e in f.evidence] == [["t == 1"], ["t == 1"], []]
 
 
 def test_deduplicate_keeps_the_proved_copy():

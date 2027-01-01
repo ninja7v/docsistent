@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
 import sys
@@ -67,6 +68,10 @@ def _cache(a: argparse.Namespace) -> Path | None:
         if folder is None:
             raise OSError("there is no user folder")
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)  # answers quote the documents
+        if not a.cache_dir and os.name == "posix" and folder.stat().st_mode & 0o077:
+            # It was there already. A folder that the user chose may be shared on purpose.
+            with contextlib.suppress(OSError):  # it can belong to somebody else, as in some containers
+                folder.chmod(0o700)
         with tempfile.TemporaryFile(dir=folder):
             pass
     except OSError as e:

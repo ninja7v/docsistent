@@ -81,31 +81,41 @@ def _address(doc: Doc, target: str) -> str | None:
 
 
 def _downloads(urls: dict[str, Doc], most: int) -> dict[str, bytes | Missing]:
-    left, lock = most * BYTES_EACH, threading.Lock()
+    left, running, change = most * BYTES_EACH, 0, threading.Condition()
     over = Missing("not downloaded: too many or too large pictures; a higher --max-images allows more")
 
     def one(url: str) -> bytes | Missing:
-        nonlocal left
-        if left <= 0:
-            return over
-        data = _download(url, urls[url])
-        if isinstance(data, bytes):
-            with lock:
-                left -= len(data)
-        return data
+        nonlocal left, running
+        with change:  # sets aside the most that it can take, as others download at the same time
+            change.wait_for(lambda: left > MOST_BYTES or not running)
+            if left <= 0:
+                return over
+            aside = used = min(left, MOST_BYTES + 1)
+            left -= aside
+            running += 1
+        try:
+            data, used = _download(url, urls[url], aside - 1)
+            return over if isinstance(data, Missing) and used >= aside <= MOST_BYTES else data
+        finally:
+            with change:
+                left += aside - used
+                running -= 1
+                change.notify_all()
 
     first = list(urls)[: most * DOWNLOADS_EACH]
     with ThreadPoolExecutor(8) as pool:
         return dict.fromkeys(urls, over) | dict(zip(first, pool.map(one, first), strict=True))
 
 
-def _download(url: str, doc: Doc) -> bytes | Missing:
+def _download(url: str, doc: Doc, limit: int) -> tuple[bytes | Missing, int]:
+    """The picture, and how many bytes were downloaded for it. That is one more than the limit if it is too large."""
     # Only a server that the user named themselves may be in the own network, not what its pages lead to.
     own = doc.own and urllib.parse.urlsplit(url).netloc == urllib.parse.urlsplit(doc.url).netloc
     try:
-        return fetch(url, own, MOST_BYTES)[0]
+        data = fetch(url, own, limit)[0]
+        return data, len(data)
     except LoadError as e:
-        return Missing(f"it cannot be downloaded: {e}")
+        return Missing(f"it cannot be downloaded: {e}"), e.received
 
 
 def _local(doc: Doc, target: str, shared: list[Path]) -> bytes:

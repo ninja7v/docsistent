@@ -1,11 +1,13 @@
 """Backends other than Claude: agent command lines (replaced by canned answers) and chat APIs (a local server)."""
 
 import json
+import re
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -443,8 +445,12 @@ def test_answers_are_cached_per_provider(server, tmp_path, monkeypatch):
     assert len(server["requests"]) == 2
 
 
-def test_every_backend_is_in_the_readme():
-    from pathlib import Path
+def test_actions_in_the_readme_cannot_be_changed_later():
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    used = re.findall(r"uses: (\S+)", readme)
+    assert len(used) == 2 and all(re.fullmatch(r"[\w/-]+@[0-9a-f]{40}", x) for x in used)
 
+
+def test_every_backend_is_in_the_readme():
     readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
     assert all(f"`{b}`" in readme for b in BACKENDS)

@@ -70,6 +70,7 @@ class Finding:
     condition: str = ""
     scenario: dict[str, str] = field(default_factory=dict)
     smt2: str = ""
+    names: dict[str, str] = field(default_factory=dict)  # what the names in the rules and the scenario stand for
     # Whether the solver confirmed it from a translation made without knowing the suspicion.
     proved: bool = False
     verdict: str = ""
@@ -453,7 +454,9 @@ class Checker:
         if c.context:
             reason += f", in the case {c.context}"
         smt2 = theory.smt2(c.claims, c.context) if c.kind != "gap" else ""
-        return Finding(evidence, {"solver"}, reason + ".", c.kind, c.context, c.scenario, smt2, again)
+        return Finding(
+            evidence, {"solver"}, reason + ".", c.kind, c.context, c.scenario, smt2, theory.meanings(c.claims), again
+        )
 
     # --- reader route ----------------------------------------------------
 
@@ -660,6 +663,7 @@ class Checker:
             c = max(found, key=lambda c: (c.kind == "gap", strength[c.kind], len(c.claims)))
             f.proved, f.kind, f.condition, f.scenario = True, c.kind, c.context, c.scenario
             f.smt2 = theory.smt2(c.claims, c.context) if c.kind != "gap" else ""
+            f.names = theory.meanings(c.claims)
             for n, e in enumerate(f.evidence, 1):
                 e.proved = str(n) in c.claims
                 e.rules = [
@@ -827,7 +831,7 @@ def merge(findings: list[Finding], spots=_lines) -> list[Finding]:
                     g.reason += f"\nAlso: {f.reason}"
                 for e in f.evidence:
                     if not any(spots(e) & spots(x) for x in g.evidence):
-                        g.evidence.append(replace(e, proved=False))  # not in g's proof
+                        g.evidence.append(replace(e, proved=False, rules=[]))  # not in g's proof, nor in its words
                 break
         else:
             out.append(f)

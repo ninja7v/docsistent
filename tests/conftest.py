@@ -1,6 +1,26 @@
+import shutil
+from pathlib import Path
+
 import pytest
 
 import docsistent.cli as cli
+from docsistent.agents import AGENTS
+from docsistent.chat import PROVIDERS
+
+
+@pytest.fixture(autouse=True)
+def no_access(monkeypatch):
+    """As on a machine without AI programs and keys: a test that needs one brings a stand-in, and none costs money."""
+    find, programs = shutil.which, {"claude", *(x.command for x in AGENTS.values())}
+
+    def which(name, *args, **more):
+        found = find(name, *args, **more)
+        installed = name in programs and found and Path(found).is_absolute()
+        return None if installed else found
+
+    monkeypatch.setattr("docsistent.safe.shutil.which", which)
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", *(x.key for x in PROVIDERS.values() if x.key)):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture

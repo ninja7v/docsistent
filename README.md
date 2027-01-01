@@ -114,7 +114,8 @@ The last way sends about 3 times the text, however large the set is.
 It can miss a contradiction between statements that share few words; `--compare all` compares everything, at a much higher price.
 
 Answers are cached, so an interrupted run resumes where it stopped and an unchanged set costs nothing to check again.
-They quote your documents and are kept until you delete them, in your user folder: `%LOCALAPPDATA%\docsistent` on Windows, `~/Library/Caches/docsistent` on macOS, `~/.cache/docsistent` on Linux, or where `--cache-dir` says.
+They quote your documents and are not encrypted, so treat them like the documents themselves.
+They are kept until you delete them, in your user folder: `%LOCALAPPDATA%\docsistent` on Windows, `~/Library/Caches/docsistent` on macOS, `~/.cache/docsistent` on Linux, or where `--cache-dir` says.
 Changing a file repeats the reading step for the parts it is in or is compared with, and possibly for the parts after it.
 
 ## What it can read
@@ -173,7 +174,7 @@ how much is read at once, whether a second model reads along, whether pictures a
 | `--max-cost USD` | Starts no more model calls once they have cost this much at API list prices. Calls that are already running still finish, so the total can end somewhat higher. Only with Claude Code, because the others do not tell the price; use `--max-calls` there. `none` switches off a limit from `pyproject.toml`. |
 | `--cache-dir DIR` | Keeps the saved answers in another folder. Use only a folder you trust: the answers in it are believed. |
 | `--smt-dir DIR` | Saves each solver-supported conflict as SMT-LIB, to replay in any solver. |
-| `-v` | Shows the logic used and the suspicions that were dismissed. |
+| `-v` | Shows the logic used, what its names mean, and the suspicions that were dismissed. |
 
 Exit code 2 means the check could not run, or that part of it failed and nothing else was found.
 Failed parts are listed as warnings in every format, including suspicions that could not be judged.
@@ -267,8 +268,8 @@ jobs:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: ninja7v/docsistent@main  # safer: the full number of a commit, as this one gets your key
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: ninja7v/docsistent@2b9ad6aee1e0c298eb4c8d5fc4ccb6c647bf2d2f
         with:
           args: docs/
         env:
@@ -277,8 +278,11 @@ jobs:
 
 </details>
 
+Both actions are named by the full number of a commit, because they run where your key is: a branch or a tag can be changed later.
+To update, look at what changed and put in the number of a newer [commit](https://github.com/ninja7v/docsistent/commits/main).
+
 `args` takes what you would write on the command line, without quotes around it.
-The saved answers are kept between runs, so unchanged documents cost nothing.
+The saved answers, which quote your documents, are kept in the cache of the repository between runs, so unchanged documents cost nothing.
 It runs on Linux and macOS.
 The step fails if there are findings; `--fail-on never` only shows them.
 In a private repository without code scanning, add `upload: "false"` below `args`; the step then only passes or fails.

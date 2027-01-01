@@ -26,7 +26,9 @@ MAX_PAGE = 50_000_000  # bytes
 
 
 class LoadError(Exception):
-    pass
+    def __init__(self, *args, received: int = 0):
+        super().__init__(*args)
+        self.received = received  # how many bytes may have been downloaded all the same
 
 
 class NotADocument(LoadError):
@@ -52,9 +54,11 @@ def fetch(url: str, own: bool, limit: int) -> tuple[bytes, str, str | None, str]
     """
     m = re.match(r"https://github\.com/([^/]+/[^/]+)/blob/(.+)", url)
     target = f"https://raw.githubusercontent.com/{m[1]}/{m[2]}" if m else url
+    received = 0
     try:
         req = urllib.request.Request(_ascii_url(target), headers={"User-Agent": USER_AGENT})
         with (urllib.request.urlopen if own else open_public)(req, timeout=30) as r:
+            received = limit + 1  # at most: a connection that breaks does not tell
             body, ctype, final = r.read(limit + 1), r.headers.get_content_type(), r.geturl()
             charset = r.headers.get_content_charset()
             if len(body) <= limit and r.length:  # a limited read does not complain about a cut page
@@ -65,9 +69,9 @@ def fetch(url: str, own: bool, limit: int) -> tuple[bytes, str, str | None, str]
         why = getattr(e, "reason", e)
         if isinstance(why, OwnNetwork):
             raise LoadError(f"{url} leads into your own network: {why}. Name that address itself to read it") from e
-        raise LoadError(f"cannot fetch {url}: {e!r}") from e
+        raise LoadError(f"cannot fetch {url}: {e!r}", received=received) from e
     if len(body) > limit:
-        raise LoadError(f"{url} is too large")
+        raise LoadError(f"{url} is too large", received=received)
     return body, ctype, charset, final
 
 

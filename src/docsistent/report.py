@@ -116,6 +116,8 @@ def text(r: Result, verbose: bool = False) -> str:
             out += [f"    {x}" for x in e.excerpt]
             if verbose:
                 out += [f"      {x}" for x in e.rules]
+        if verbose:
+            out += [f"    {name}: {meaning}" for name, meaning in f.names.items()]
         out.append(f"  💬 {f.explanation}")
         if f.scenario:
             out.append("  🔎 Example case: " + ", ".join(f"{k} = {v}" for k, v in f.scenario.items()))
@@ -180,9 +182,11 @@ def markdown(r: Result, verbose: bool = False) -> str:
         if f.scenario:
             out += ["🔎 Example case: " + ", ".join(f"`{k} = {v}`" for k, v in f.scenario.items()), ""]
         out += [f"🔧 **Fix:** {f.suggestion}", "", f"{basis_icon(f)} **Basis:** {basis(f)}", ""]
-        rules = [x for e in f.evidence for x in e.rules]
+        rules = [f"statement {n}: {x}" for n, e in enumerate(f.evidence, 1) for x in e.rules]
         if rules:
-            out += ["<details><summary>Logic used</summary>", "", "```", *rules, "```", "", "</details>", ""]
+            names = [f"{name}: {meaning}" for name, meaning in f.names.items()]
+            logic = fenced([*rules, *([""] if names else []), *names])
+            out += ["<details><summary>Logic used</summary>", "", *logic, "", "</details>", ""]
     if r.unjudged:
         out += ["## ❔ Suspicions not judged", "", f"{unjudged(r)}. Run the check again to have them judged.", ""]
         for f in r.unjudged:

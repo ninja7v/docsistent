@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -159,6 +160,25 @@ def test_an_unusable_cache_is_noticed_before_any_call(run, tmp_path, monkeypatch
     monkeypatch.setattr(cli, "user_cache", lambda: None)
     assert run(llm)[0] == 2 and "--cache-dir" in run.err and not llm.seen
     assert run(llm, "--no-cache")[0] == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows has no such permissions")
+def test_others_cannot_read_the_saved_answers(run, tmp_path, monkeypatch):
+    usual, own = tmp_path.parent / f"{tmp_path.name}-cache", tmp_path / "shared"
+    for folder in (usual, own):
+        folder.mkdir()
+        folder.chmod(0o755)
+    run(Fake())
+    run(Fake(), "--cache-dir", str(own))
+    assert usual.stat().st_mode & 0o777 == 0o700
+    assert own.stat().st_mode & 0o777 == 0o755  # somebody may share it on purpose
+
+    def refuse(*a, **k):
+        raise PermissionError("not the owner")
+
+    usual.chmod(0o755)
+    monkeypatch.setattr(cli.Path, "chmod", refuse)
+    assert run(Fake())[0] == 1  # the folder can still be used
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])

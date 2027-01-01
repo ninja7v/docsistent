@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from fractions import Fraction
 from itertools import combinations, pairwise
@@ -126,6 +127,12 @@ class Theory:
 
     def _names(self, node) -> frozenset[str]:
         return frozenset(n.id for n in ast.walk(node) if isinstance(n, ast.Name) and n.id in self.vars)
+
+    def meanings(self, claims: Iterable[str]) -> dict[str, str]:
+        """What the names stand for that the rules of these claims use."""
+        rules = [r.rule for r in self.rules if r.rule.claim in claims]
+        used = {x for r in rules for text in (r.when, r.then) for x in self._names(self._parse(text))}
+        return {name: " ".join(v.meaning.split()) or v.sort for name, v in self.vars.items() if name in used}
 
     def _thresholds(self, node):
         for c in ast.walk(node):

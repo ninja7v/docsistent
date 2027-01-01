@@ -1,6 +1,8 @@
 """Pictures that text documents link to. No model is asked, and nothing is requested from the internet."""
 
 import base64
+import threading
+import time
 
 import pytest
 from test_pictures import image
@@ -201,8 +203,35 @@ def test_downloads_are_limited(monkeypatch):
     asked.clear()
     monkeypatch.setattr(linked, "BYTES_EACH", len(BIG) * 2)
     found, _ = X.find([page], 2)
-    assert 4 <= len(asked) < 4 + 8  # those that were already running
-    assert sum(bool(x.data) for x in found) == len(asked)
+    assert len(asked) == 4 == sum(bool(x.data) for x in found)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_downloads_at_the_same_time_stay_within_the_limit(monkeypatch, fails):
+    size, most = 1000, 5500
+    monkeypatch.setattr(linked, "MOST_BYTES", size)
+    monkeypatch.setattr(linked, "BYTES_EACH", most)
+    received, running, together, lock = [], 0, 0, threading.Lock()
+
+    def fetch(url, own, limit):
+        nonlocal running, together
+        with lock:
+            running += 1
+            together = max(together, running)
+        time.sleep(0.02)  # so that the others look at what is left
+        with lock:
+            running -= 1
+            received.append(min(size, limit + 1))
+        if fails or size > limit:
+            raise LoadError("too large", received=received[-1])
+        return b"x" * size, "image/png", None, url
+
+    monkeypatch.setattr(linked, "fetch", fetch)
+    page = Doc("x", [], url="https://docs.example.com/x.html")
+    answers = linked._downloads({f"https://docs.example.com/{n}.png": page for n in range(20)}, 1)
+    assert together > 1 and sum(received) <= most and len(answers) == 20
+    assert sum(isinstance(x, bytes) for x in answers.values()) == (0 if fails else 5)
+    assert "--max-images" in str(list(answers.values())[-1])
 
 
 def test_a_picture_with_many_links_is_kept_once(project):
