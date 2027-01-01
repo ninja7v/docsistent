@@ -75,6 +75,7 @@ The coding tools use the login you already have, so there is no key to set up.
 The severity, 🔴 `high`, 🟠 `medium` or 🟡 `low`, says how much a reader would suffer from it.
 `>` marks the lines that the finding is about, and `^^^^` the words that conflict, unless it is the whole text of those lines.
 The other lines are the nearest ones with text.
+The `#` number at the end of the first line names the finding, for [accepting](#accepting-findings) it.
 The last line, `Basis`, says whether the solver supports the finding (✅) or you should look closer (👀).
 Without that support a finding can still be right, so read the quotes and decide.
 
@@ -162,6 +163,7 @@ Other file types are refused.
 | `--check-urls` | Also requests the web addresses that local files link to. Only the answers 404 and 410 count as broken; other failures are mentioned on the terminal. |
 | `--accept-cost` | Allows a large check with an API key: over 1,000,000 characters to read, it is refused until you agree, because the owner of the key pays for it. Not accepted from `pyproject.toml`. |
 | `--images` | Also reads the pictures, see [below](#comparing-pictures-with-the-text). |
+| `--accept ID` | Accepts only this finding, see [below](#accepting-findings). |
 | `--baseline FILE` | Hides the findings accepted in this file, see [below](#accepting-findings). |
 | `--max-calls N` | Stops after N model calls of any size, not counting cached answers. Useful with `--mode deep`, whose number of calls is not known in advance. The same command then continues where it stopped. |
 | `--max-cost USD` | Starts no more model calls once they have cost this much at API list prices. Calls that are already running still finish, so the total can end somewhat higher. Only with Claude Code, because the others do not tell the price; use `--max-calls` there. `none` switches off a limit from `pyproject.toml`. |
@@ -212,9 +214,12 @@ Accept them once, and see only what is new:
 
 ```sh
 docsistent docs/ --baseline docsistent-baseline.json --update-baseline   # accept everything found now
+docsistent docs/ --baseline docsistent-baseline.json --accept 3fa9c1     # accept only the finding #3fa9c1
 docsistent docs/ --baseline docsistent-baseline.json                     # report only what is new
 ```
 
+`--accept` can be repeated. The number stays the same as long as the finding quotes the same text.
+If nothing changed since the report, the saved answers are used, so this costs nothing.
 Commit the file, and delete an entry to see its finding again; `-v` lists what is hidden.
 Findings are recognised by the quoted text, so they stay accepted when lines move and are reported again when the text changes.
 As the model can find the same problem through other sentences, an accepted finding can occasionally come back.
@@ -239,7 +244,7 @@ Also possible: `batch-chars`, `check-urls`, `compare`, `crawl`, `format`, `gitig
 
 This shows the findings in the pull request, through code scanning (free for public repositories).
 The example uses the Claude API.
-For another provider, replace the key, and add `--backend` and `--model` to the command.
+For another provider, replace the key, and add `--backend` and `--model` to `args`.
 The key is a repository secret, which GitHub does not give to pull requests from forks.
 
 <details>
@@ -259,23 +264,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.2
-      - uses: actions/cache@v6  # unchanged documents cost nothing
+      - uses: ninja7v/docsistent@main  # safer: the full number of a commit, as this one gets your key
         with:
-          path: ~/.cache/docsistent
-          key: docsistent-${{ github.run_id }}
-          restore-keys: docsistent-
-      - run: uvx --from "docsistent[api]" docsistent docs/ --format sarif -o docsistent.sarif
+          args: docs/
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      - uses: github/codeql-action/upload-sarif@v4
-        if: ${{ !cancelled() }}
-        with:
-          sarif_file: docsistent.sarif
 ```
 
 </details>
 
+`args` takes what you would write on the command line, without quotes around it.
+The saved answers are kept between runs, so unchanged documents cost nothing.
+It runs on Linux and macOS.
+The step fails if there are findings; `--fail-on never` only shows them.
+In a private repository without code scanning, add `upload: "false"` below `args`; the step then only passes or fails.
 For links only, `--mode links` needs no key.
 
 ## Choosing a model
@@ -339,6 +341,8 @@ Good to know:
 <details>
 <summary><b>More about single tools and local models</b></summary>
 
+- `--model claude-sonnet-5-6` reads with one cheaper model instead of two.
+  Its reading step found about as much as that of Opus on our [larger sets](#on-planted-mistakes), but its judging has not been measured.
 - Claude Opus 5.6, the default with Claude, needs 30-day data retention; choose another with `--model`.
 - If you let a coding agent run docsistent, tell it which backend it may use.
   An agent that reached the limit of one service once went on with an API key it found in the environment, for $16.
@@ -415,7 +419,7 @@ One full run with the default models, in December 2026:
 
 Read these numbers with care too:
 
-- The sets are small and the runs were not repeated: 17 of 17 is compatible with missing one in six.
+- The sets are small and the runs were not repeated (`--run 2` does that, see [the protocol](https://github.com/ninja7v/docsistent/blob/main/docs/benchmarks.md)): 17 of 17 is compatible with missing one in six.
 - Maintainers correct what somebody noticed, so harder contradictions are missing from the first set.
   Most of its projects are young, and some corrections may have been found with an AI.
 - One label was corrected after the first run: the finding was right, but quoted another line than the label.
@@ -565,6 +569,7 @@ uv run pytest                                  # offline, no AI calls
 uv run ruff format                             # format the code
 uv run ruff check --fix                        # find mistakes, fix the simple ones
 sh bench/fetch.sh                              # download the benchmark documents
+uv run python bench/models.py                  # are the limits of the models still right? Free, no key
 uv run python bench/recall.py huge 200000      # does the search find related excerpts? Free, needs saved answers
 uv run python bench/labelled.py fetch          # then before, after, articles or proof instead of fetch; these cost money
 uv run python bench/pictures.py                # shows how to make and check documents with pictures

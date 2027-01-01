@@ -109,7 +109,7 @@ def text(r: Result, verbose: bool = False) -> str:
     out = []
     for f in r.findings:
         verdict, severity = icons(f)
-        out.append(f"{verdict} {f.verdict.upper()} [{severity} {f.severity}] {f.title}")
+        out.append(f"{verdict} {f.verdict.upper()} [{severity} {f.severity}] {f.title}  #{f.id}")
         for e in f.evidence:
             quote = "" if e.excerpt else f'  "{" ".join(e.quote.split())}"'
             out.append(f"  {'🖼️' if e.picture else '📄'} {place(r, e)}{quote}")
@@ -169,7 +169,7 @@ def markdown(r: Result, verbose: bool = False) -> str:
     for i, f in enumerate(r.findings, 1):
         verdict, severity = icons(f)
         out += [f"## {i}. {f.title}", ""]
-        out += [f"{verdict} **{f.verdict.capitalize()}**, {severity} {f.severity} severity", ""]
+        out += [f"{verdict} **{f.verdict.capitalize()}**, {severity} {f.severity} severity, `#{f.id}`", ""]
         for e in f.evidence:
             if e.excerpt:
                 out += [f"{'🖼️' if e.picture else '📄'} `{place(r, e).replace('`', "'")}`", "", *fenced(e.excerpt), ""]
@@ -210,7 +210,7 @@ def markdown(r: Result, verbose: bool = False) -> str:
 
 
 def _plain(f: Finding) -> dict:
-    d = asdict(f)
+    d = {"id": f.id} | asdict(f)
     d["sources"] = sorted(f.sources)
     for e in d["evidence"]:
         del e["excerpt"]  # made of the documents, for people
@@ -283,7 +283,7 @@ def sarif(r: Result, verbose: bool = False) -> str:
             {
                 "ruleId": f.verdict,
                 "level": level[f.verdict],
-                "message": {"text": f"{where}{f.title}. {f.explanation} {f.suggestion}"},
+                "message": {"text": f"{where}{f.title}. {f.explanation} {f.suggestion} (#{f.id})"},
                 "locations": [loc(first.doc, first.line, first.end)],
                 "relatedLocations": [loc(e.doc, e.line, e.end, e.quote) for e in rest],
             }

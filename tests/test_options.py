@@ -126,6 +126,26 @@ def test_baseline(run, tmp_path):
     assert len(json.loads((tmp_path / "b.json").read_text(encoding="utf-8"))["findings"]) == 1
 
 
+def test_single_findings_are_accepted_by_their_number(run, tmp_path):
+    data = json.loads(run(Fake(), "--format", "json")[1])
+    (finding,) = data["findings"]
+    number = finding["id"]
+    assert f"#{number}" in run(Fake())[1] and f"`#{number}`" in run(Fake(), "--format", "md")[1]
+    assert run(Fake(), "--baseline", "b.json", "--accept", "ffffff")[0] == 2 and "no finding #ffffff" in run.err
+    assert run(Fake(), "--baseline", "b.json", "--accept", "ffffff", "--fail-on", "never")[0] == 2
+    assert f"#{number}" in run(Fake(), "--format", "sarif")[1]  # all that a pull request shows
+    assert run(Fake(), "--baseline", "b.json")[0] == 1
+    code, out = run(Fake(), "--baseline", "b.json", "--accept", f"#{number}")
+    assert code == 0 and "CONTRADICTION" not in out and "1 more accepted" in out and "BROKEN LINK" in out
+    saved = json.loads((tmp_path / "b.json").read_text(encoding="utf-8"))
+    assert len(saved["findings"]) == 1 and not saved["broken_links"]
+    assert run(Fake(), "--baseline", "b.json", "--accept", number)[0] == 0  # again
+    assert json.loads((tmp_path / "b.json").read_text(encoding="utf-8")) == saved
+    for wrong in (["--accept", number], ["--accept", number, "--baseline", "b.json", "--update-baseline"]):
+        with pytest.raises(SystemExit):
+            cli.main(["docs", *wrong])
+
+
 def test_unusable_baseline_is_refused_before_any_call(run, tmp_path):
     for text in ("no", "[]", '{"findings": [{"evidence": []}], "broken_links": []}'):
         (tmp_path / "b.json").write_text(text, encoding="utf-8")

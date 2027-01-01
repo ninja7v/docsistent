@@ -26,7 +26,7 @@ def server(monkeypatch):
                     "application/json",
                 )
             else:
-                usage = {"input_tokens": 1, "output_tokens": 1}
+                usage = {"input_tokens": 1, "cache_read_input_tokens": 4, "output_tokens": 1}
                 events = [
                     {
                         "type": "message_start",
@@ -80,6 +80,7 @@ def test_api_call_and_cache(server, tmp_path):
     assert llm.backend == "api"
     assert llm.ask("sys", "hello", SCHEMA, "low") == {"x": "ok"} == llm.ask("sys", "hello", SCHEMA, "low")
     assert (llm.calls, llm.cached, len(server["requests"])) == (1, 1, 1)
+    assert llm.tokens == [5, 5]  # with those that the provider had cached
     body = server["requests"][0][2]
     assert body["output_config"] == {"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}}
     llm.ask("sys", "other", SCHEMA, "low")

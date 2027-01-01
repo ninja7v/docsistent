@@ -63,6 +63,47 @@ def test_saved_answers_never_lead_to_a_paid_call(tmp_path, monkeypatch):
     assert asked[0][-2:] == ["--max-calls", "0"]  # the last one counts
 
 
+def test_repeated_runs_keep_their_answers_apart(tmp_path, monkeypatch):
+    labelled = script("labelled")
+    monkeypatch.setattr(labelled, "WORK", tmp_path)
+    asked = []
+    monkeypatch.setattr(labelled.cli, "main", asked.append)
+    for run in (1, 2):
+        with pytest.raises(SystemExit):
+            labelled.report("before", True, [], run)
+        assert labelled.model(True, run).cache == labelled.answers(run)
+    folders = [x[x.index("--cache-dir") + 1] for x in asked]
+    assert folders == [str(tmp_path / "answers"), str(tmp_path / "answers-2")]
+
+
+def test_the_table_of_models_is_compared_with_the_list():
+    models = script("models")
+    table = {
+        "a-1-5": models.Model(100, images=True),
+        "b": models.Model(200, images=False),
+        "gone": models.Model(1, images=True),
+    }
+
+    def listed(name, tokens, *kinds, created=0):
+        return {
+            "id": name,
+            "context_length": tokens,
+            "created": created,
+            "architecture": {"input_modalities": ["text", *kinds]},
+        }
+
+    found = models.compare(
+        table,
+        [listed("x/a-1.5", 100, "image"), listed("x/b", 150, "image"), listed("x/c", 9), listed("other/d", 9)],
+    )
+    assert found == [
+        "b: images False here, True in the list",
+        "b: 200 tokens here, only 150 in the list",
+        "gone: not in the list",
+        "not in the table: x/c, 9 tokens",
+    ]
+
+
 def test_options_that_would_be_ignored_are_refused(tmp_path, monkeypatch):
     labelled = script("labelled")
     monkeypatch.setattr(labelled, "REAL", tmp_path)

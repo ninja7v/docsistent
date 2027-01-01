@@ -204,7 +204,7 @@ class LLM:
         claude = backend in ("api", "cli")
         self.backend, self.model, self.cache = backend, model or (DEFAULT_MODEL if claude else None), cache
         self.base_url = base_url
-        self.tokens = [0, 0]  # read and written; only the chat APIs report them
+        self.tokens = [0, 0]  # read and written; only the APIs report them
         self.calls = self.cached = 0
         self.max_calls, self._started = max_calls, 0  # counts failed calls too, as they can cost money
         self.cost, self.max_cost = 0.0, max_cost  # list price; only the CLI backend reports it
@@ -336,6 +336,11 @@ class LLM:
             raise LLMError(f"Claude API error {e.status_code}: {e.message}") from e
         except anthropic.APIConnectionError as e:
             raise LLMError(f"cannot reach the Claude API: {e}") from e
+        used = msg.usage
+        with self._lock:
+            cached = (used.cache_read_input_tokens or 0) + (used.cache_creation_input_tokens or 0)
+            self.tokens[0] += used.input_tokens + cached
+            self.tokens[1] += used.output_tokens
         if msg.stop_reason != "end_turn":
             raise LLMError(f"no usable answer (stop reason: {msg.stop_reason})")
         texts = [b.text for b in msg.content if b.type == "text"]

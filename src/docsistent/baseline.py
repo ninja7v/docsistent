@@ -76,6 +76,14 @@ class Baseline:
         self.links = [b for b in self.links if b["doc"] not in docs or (b["doc"], b["target"]) in broken]
         self.links += [{"doc": d, "target": t} for d, t in dict.fromkeys((b.doc, b.target) for b in res.links)]
 
+    def accept(self, res: Result, ids: set[str]) -> list[Finding]:
+        """Accept only these of what `apply` left over."""
+        chosen = [f for f in res.findings if f.id in ids]
+        self.findings = self.findings + [_entry(f) for f in chosen]
+        res.accepted += chosen
+        res.findings = [f for f in res.findings if f.id not in ids]
+        return chosen
+
 
 def _entry(f: Finding) -> dict:
     return {"title": f.title, "verdict": f.verdict, "evidence": list(map(_place, f.evidence))}

@@ -116,6 +116,14 @@ def parser() -> argparse.ArgumentParser:
         "--update-baseline", action="store_true", help="accept everything found now by adding it to the --baseline file"
     )
     p.add_argument(
+        "--accept",
+        action="append",
+        default=[],
+        metavar="ID",
+        help="accept only this finding, by the #number in the report, and add it to the --baseline file; "
+        "can be repeated",
+    )
+    p.add_argument(
         "--check-urls",
         action=argparse.BooleanOptionalAction,
         default=False,
@@ -235,6 +243,8 @@ def main(argv: list[str] | None = None) -> int:
     a = parser().parse_args(shared + argv)
     if a.update_baseline and not a.baseline:
         parser().error("--update-baseline needs --baseline FILE")
+    if a.accept and (not a.baseline or a.update_baseline):
+        parser().error("--accept needs --baseline FILE, and --update-baseline already accepts everything")
     if shared:
         print(f"docsistent: options from pyproject.toml: {clean(' '.join(shared))}", file=sys.stderr)
     try:
@@ -397,14 +407,15 @@ def _run(a: argparse.Namespace) -> int:
     baseline = None
     if a.baseline:
         try:
-            baseline = Baseline() if a.update_baseline and not a.baseline.exists() else Baseline.read(a.baseline)
+            new = (a.update_baseline or a.accept) and not a.baseline.exists()
+            baseline = Baseline() if new else Baseline.read(a.baseline)
         except BaselineError as e:
             print(clean(f"docsistent: error: {e}"), file=sys.stderr)
             return 2
     try:  # find out before paying for the answers
         if a.smt_dir and not a.dry_run:
             a.smt_dir.mkdir(parents=True, exist_ok=True)
-        if a.update_baseline and not a.dry_run:
+        if (a.update_baseline or a.accept) and not a.dry_run:
             a.baseline.parent.mkdir(parents=True, exist_ok=True)
             if not a.baseline.exists():
                 baseline.write(a.baseline)
@@ -473,12 +484,21 @@ def _run(a: argparse.Namespace) -> int:
     res.warnings = missing + res.warnings
     if a.check_urls:
         res.links += check_urls(docs, log)
+    unknown: set[str] = set()
     if baseline:
         baseline.apply(res)
         if a.update_baseline:
             baseline.update(res)
             baseline.write(a.baseline)
             log(f"{len(res.findings) + len(res.links)} new findings and broken links accepted in {a.baseline}")
+        elif a.accept:
+            ids = {x.lstrip("#").lower() for x in a.accept}
+            unknown = ids - {f.id for f in res.findings + res.accepted}
+            if chosen := baseline.accept(res, ids):
+                baseline.write(a.baseline)
+            log(f"{len(chosen)} findings accepted in {a.baseline}")
+            if unknown:
+                log(f"there is no finding {', '.join(f'#{x}' for x in sorted(unknown))} in this report")
     if a.smt_dir:
         for i, f in enumerate(res.findings, 1):
             if f.proved and f.smt2:
@@ -495,6 +515,8 @@ def _run(a: argparse.Namespace) -> int:
     if res.stopped:
         log(f"this report is incomplete. {_resume(a)}")
     order = ["contradiction", "gap", "ambiguous"]
+    if unknown:
+        return 2
     if fail_on == "never":
         return 0
     serious = order[: order.index(fail_on) + 1]

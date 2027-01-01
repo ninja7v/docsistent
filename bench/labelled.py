@@ -1,8 +1,8 @@
 """Score docsistent on contradictions that were not written for it.
 
 usage: python bench/labelled.py fetch                                  download the documents (once, free)
-       python bench/labelled.py before|articles [--saved] [docsistent options]
-       python bench/labelled.py after|proof [--saved]                  with the default models
+       python bench/labelled.py before|articles [--saved] [--run N] [docsistent options]
+       python bench/labelled.py after|proof [--saved] [--run N]        with the default models
 
 before    documentation of real projects, just before its maintainers corrected a contradiction in it
 after     the same after the correction: what is still reported about it is a false alarm. Only the suspicions about the
@@ -13,6 +13,7 @@ proof     the statements of each correction before (they conflict) and after it 
 
 The labels of the corrections are in fixes.json: places are given by words that occur in one line only.
 Costs money, except with --saved, which only uses the answers of earlier runs.
+--run 2 asks everything again and keeps its answers apart from those of run 1, to see how much the results vary.
 """
 
 import json
@@ -34,6 +35,10 @@ REAL, WORK = HERE / "real" / "labelled", HERE / "work" / "labelled"
 FIXES = json.loads((HERE / "fixes.json").read_text(encoding="utf-8"))
 CONTRADOC = "https://raw.githubusercontent.com/ddhruvkr/CONTRADOC/main/ContraDoc.json"
 ARTICLES = 25  # of each kind
+
+
+def answers(run: int) -> Path:
+    return WORK / ("answers" if run == 1 else f"answers-{run}")
 
 
 def get(url: str) -> bytes:
@@ -108,11 +113,11 @@ def cites(finding: dict, spots: list[tuple[str, int]]) -> bool:
     return any(e["doc"] == doc and e["line"] - 1 <= n <= e["end"] + 1 for e in finding["evidence"] for doc, n in spots)
 
 
-def report(name: str, saved: bool, options: list[str]) -> dict:
+def report(name: str, saved: bool, options: list[str], run: int = 1) -> dict:
     out = WORK / f"{name}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.unlink(missing_ok=True)
-    usual = ["--no-gitignore", "--format", "json", "--fail-on", "never", "--cache-dir", str(WORK / "answers")]
+    usual = ["--no-gitignore", "--format", "json", "--fail-on", "never", "--cache-dir", str(answers(run))]
     cli.main([str(REAL / name), "-o", str(out), *usual, *options, *(["--max-calls", "0"] if saved else [])])
     if not out.exists() or not out.stat().st_size:  # it is created before the first call
         raise SystemExit("the check did not finish")
@@ -122,8 +127,8 @@ def report(name: str, saved: bool, options: list[str]) -> dict:
     return data
 
 
-def model(saved: bool) -> LLM:
-    return LLM("auto", None, WORK / "answers", max_calls=0 if saved else None)
+def model(saved: bool, run: int = 1) -> LLM:
+    return LLM("auto", None, answers(run), max_calls=0 if saved else None)
 
 
 def share(n: int, of: int) -> str:
@@ -145,8 +150,8 @@ def score_before(data: dict) -> None:
     print(f"findings in all: {len(data['findings'])}, dismissed: {len(data['dismissed'])}")
 
 
-def score_after(saved: bool) -> None:
-    llm = model(saved)
+def score_after(saved: bool, run: int) -> None:
+    llm = model(saved, run)
     docs = load([str(REAL / "after")], 1, [], lambda m: None, [], False)
     checker = Checker(llm, batch_chars=reading_size("auto", None), readers=(None, SECOND_READER))
     docs, res = checker.prepared(docs), Result(docs)
@@ -200,9 +205,9 @@ def score_articles(data: dict) -> None:
         print(f"  other: {f['verdict']} [{f['severity']}] {f['title']} ({where})")
 
 
-def score_proof(saved: bool) -> None:
+def score_proof(saved: bool, run: int) -> None:
     """The statements go to the solver as if the judge had let them pass."""
-    llm = model(saved)
+    llm = model(saved, run)
     for when in ("before", "after"):
         docs = load([str(REAL / when)], 1, [], lambda m: None, [], False)
         checker, res = Checker(llm), Result(docs)
@@ -236,14 +241,22 @@ def main() -> None:
         raise SystemExit("run this first: python bench/labelled.py fetch")
     saved = "--saved" in options
     options = [x for x in options if x != "--saved"]
+    run = 1
+    if "--run" in options:
+        at = options.index("--run")
+        number = "".join(options[at + 1 : at + 2])
+        if not re.fullmatch("[1-9][0-9]?", number):
+            raise SystemExit("--run needs a number from 1 to 99")
+        run = int(number)
+        del options[at : at + 2]
     if name in ("after", "proof"):
         if options:  # ignoring them would pay for something else than what was asked
-            raise SystemExit(f"{name} takes no options except --saved")
+            raise SystemExit(f"{name} takes no options except --saved and --run")
         try:
-            return (score_after if name == "after" else score_proof)(saved)
+            return (score_after if name == "after" else score_proof)(saved, run)
         except LLMError as e:
             raise SystemExit(f"no score: {e}") from e
-    data = report(name, saved, options)
+    data = report(name, saved, options, run)
     if name == "articles":
         score_articles(data)
     else:

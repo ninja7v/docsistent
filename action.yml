@@ -1,0 +1,41 @@
+name: docsistent
+description: Find contradictions, gaps and broken links in documentation, and show them in the pull request. For Linux and macOS.
+branding:
+  icon: check-circle
+  color: blue
+inputs:
+  args:
+    description: What to check and the options, as on the command line. Separated by spaces, quotes have no meaning.
+    default: docs/
+  upload:
+    description: Whether to show the findings through code scanning, which needs the permission security-events write.
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        enable-cache: false
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:  # unchanged documents cost nothing
+        path: ${{ runner.temp }}/docsistent-answers
+        key: docsistent-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+        restore-keys: docsistent-
+    - id: check
+      shell: bash
+      env:  # not written into the script, where a value could become a command
+        ARGS: ${{ inputs.args }}
+        ACTION: ${{ github.action_path }}
+        TEMP_FOLDER: ${{ runner.temp }}
+      run: |
+        set -f  # patterns such as "old/*" are for docsistent
+        code=0
+        uvx --from "docsistent[api] @ file://$ACTION" docsistent $ARGS \
+          --format sarif -o "$TEMP_FOLDER/docsistent.sarif" --cache-dir "$TEMP_FOLDER/docsistent-answers" || code=$?
+        if [ -s "$TEMP_FOLDER/docsistent.sarif" ]; then echo "report=true" >> "$GITHUB_OUTPUT"; fi
+        exit $code
+    - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      if: ${{ !cancelled() && inputs.upload == 'true' && steps.check.outputs.report == 'true' }}
+      with:
+        sarif_file: ${{ runner.temp }}/docsistent.sarif
+        category: docsistent

@@ -8,6 +8,7 @@ translate each group and let the solver search it for conflicts.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -75,6 +76,12 @@ class Finding:
     # For findings about a picture, after a second look at it: "confirmed", or "potential" if that did not settle it.
     seen: str = ""
     same_model: bool = False  # the second look was by the model that read the picture, so it is weaker support
+
+    @property
+    def id(self) -> str:
+        """To name it on the command line. The same as long as it is about the same statements."""
+        about = sorted({(e.doc, e.image or " ".join(e.quote.split())) for e in self.evidence})
+        return hashlib.sha256(repr(about).encode()).hexdigest()[:6]
 
 
 @dataclass

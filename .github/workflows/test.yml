@@ -29,7 +29,7 @@ jobs:
           code=true  # also when there is nothing to compare with, as on a first push
           if git fetch -q --depth=1 origin "$BASE" && files=$(git diff --name-only FETCH_HEAD HEAD); then
             echo "$files"
-            grep -qE '^(src|tests)/|^bench/.*\.(py|json)$|^(pyproject\.toml|uv\.lock|\.github/workflows/test\.yml)$' <<< "$files" || code=false
+            grep -qE '^(src|tests)/|^bench/.*\.(py|json)$|^(pyproject\.toml|uv\.lock|action\.yml|\.github/workflows/test\.yml)$' <<< "$files" || code=false
           fi
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
   test:
@@ -50,3 +50,15 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv run --locked --python ${{ matrix.python }} pytest
+  action:  # as others use it, but without a key
+    needs: quick
+    if: needs.quick.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./
+        with:
+          args: README.md docs/ --mode links
+          upload: "false"
