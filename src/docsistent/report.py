@@ -228,24 +228,37 @@ def _plain(f: Finding) -> dict:
     return d
 
 
+def _in_sheets(r: Result, x):
+    """With the sheet and its own row numbers, for everything that is in a spreadsheet."""
+    if isinstance(x, list):
+        return [_in_sheets(r, y) for y in x]
+    if not isinstance(x, dict):
+        return x
+    x = {k: _in_sheets(r, v) for k, v in x.items()}
+    if "doc" in x and "line" in x and (rows := r.doc(x["doc"]).rows):
+        x["sheet"] = rows[x["line"] - 1][0]
+        x |= {k: rows[x[k] - 1][1] for k in ("line", "end") if k in x}
+    return x
+
+
 def as_json(r: Result, verbose: bool = False) -> str:
     return json.dumps(
         {
             "summary": summary(r),
             "documents": [d.name for d in r.docs],
             "units": {d.name: d.unit for d in r.docs if d.unit != "line"},
-            "findings": [_plain(f) for f in r.findings],
-            "dismissed": [_plain(f) for f in r.dismissed],
-            "not_judged": [_plain(f) for f in r.unjudged],
+            "findings": _in_sheets(r, [_plain(f) for f in r.findings]),
+            "dismissed": _in_sheets(r, [_plain(f) for f in r.dismissed]),
+            "not_judged": _in_sheets(r, [_plain(f) for f in r.unjudged]),
             "broken_links": [asdict(b) for b in r.links],
             "accepted": {
-                "findings": [_plain(f) for f in r.accepted],
+                "findings": _in_sheets(r, [_plain(f) for f in r.accepted]),
                 "broken_links": [asdict(b) for b in r.accepted_links],
             },
-            "claims": [asdict(c) for c in r.claims],
+            "claims": _in_sheets(r, [asdict(c) for c in r.claims]),
             "images_not_checked": {
                 "summary": unread(r),
-                "places": [{"doc": doc, "line": line, "target": target} for doc, line, target in r.images],
+                "places": _in_sheets(r, [{"doc": d, "line": line, "target": target} for d, line, target in r.images]),
             }
             if r.images
             else None,

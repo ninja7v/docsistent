@@ -127,6 +127,7 @@ Changing a file repeats the reading step for the parts it is in or is compared w
 | PDF | `.pdf` | pages |
 | Documents | Word (`.docx`), LibreOffice Writer (`.odt`) | sections |
 | Presentations | PowerPoint (`.pptx`), LibreOffice Impress (`.odp`) | slides |
+| Spreadsheets | Excel (`.xlsx`, `.xlsm`) | sheets and rows |
 
 Diagrams written as text (Mermaid, PlantUML, ASCII) are read, and with Claude also [pictures](#comparing-pictures-with-the-text).
 Other file types are refused.
@@ -134,8 +135,10 @@ Other file types are refused.
 <details>
 <summary><b>What is left out, and how folders and web pages are read</b></summary>
 
-- Running headers and footers are left out, and so are comments in LaTeX, Word, LibreOffice and PowerPoint files.
+- Running headers and footers are left out, and so are comments in LaTeX, Word, LibreOffice, PowerPoint and Excel files.
 - Tracked changes are read as if accepted. Speaker notes and hidden slides are read.
+- In spreadsheets, hidden sheets, rows and columns are read, and so are texts in shapes. Numbers are read as Excel shows them, such as 15% or 1,234.50 EUR.
+  Of a formula the saved result is read, or the formula itself if there is none. Charts, macros and the lists for drop-down cells are not read.
 - A LaTeX file is read together with the files it includes.
 - A PDF next to a file with the same name in another format is taken for its export, and left out unless you name it.
 - In a folder, hidden files and files that Git ignores are left out; `--no-gitignore` reads the ignored ones.
@@ -621,7 +624,7 @@ It also found mistakes in the original texts, for example:
 - A scanned PDF must go through text recognition (OCR) first.
   Scanned pages among normal ones are listed with the pictures.
   Formulas and complex tables, such as those with titles between the rows or whole paragraphs in the cells, can come out garbled, so check such findings in the PDF.
-- In a JSON report, `line` is a page, a slide or the number of a section for the documents listed in `units`.
+- In a JSON report, `line` is a page, a slide or the number of a section for the documents listed in `units`. In spreadsheets it is a row, next to the name of the `sheet`; 0 stands for that name itself.
 - Line numbers for web pages and HTML files refer to the HTML source.
 - Links are checked only in local Markdown, reStructuredText, AsciiDoc and LaTeX files.
   Headings are checked only in Markdown, and Sphinx `:ref:` labels and `toctree` entries not at all.

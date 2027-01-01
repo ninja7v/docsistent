@@ -18,7 +18,8 @@ class Content:
     markup: Format  # the language of these lines
     links: list[str] = field(default_factory=list)  # for crawling
     linemap: list[int] | None = None  # source line of each line, for converted documents
-    unit: str = "line"  # what the linemap counts, if the source has no lines: "page", "section" or "slide"
+    unit: str = "line"  # what the linemap counts, if the source has no lines: "page", "section", "slide" or "row"
+    rows: list[tuple[str, int]] = field(default_factory=list)  # for "row", which counts these: sheet and row in it
     inline: dict[str, str] = field(default_factory=dict)  # pictures inside the document, see Doc
 
 

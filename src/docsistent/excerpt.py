@@ -75,7 +75,7 @@ def excerpt(doc: Doc, start: int, end: int, quote: str, others: set[int] = froze
 
     shown = [n for n in (before, *quoted, after) if n]
     margin = min(len(clean(n)) - len(clean(n).lstrip()) for n in shown)
-    numbers = {n: str(doc.source_line(n)) if doc.unit == "line" else "" for n in shown}
+    numbers = {n: doc.number(n) for n in shown}
     gutter = max(map(len, numbers.values()))
 
     def row(mark: str, number: str, text: str) -> str:

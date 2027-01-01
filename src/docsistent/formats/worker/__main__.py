@@ -158,6 +158,10 @@ if __name__ == "__main__":
         body = sys.stdin.buffer.read()
         if kind.endswith("-pictures"):
             answer = shared(only_pictures(body, kind.removesuffix("-pictures"))["pictures"])
+        elif kind == "xlsx":
+            import workbook
+
+            answer = {"sheets": workbook.sheets(body)}
         elif kind == "svg":
             answer = drawing(body)
         else:

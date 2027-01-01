@@ -27,7 +27,8 @@ class Doc:
     links: list[str] = field(default_factory=list)
     linemap: list[int] | None = None  # source line of each line, for converted documents
     markup: Format = None  # the language of the lines; by default the name tells
-    unit: str = "line"  # what source_line counts: "line", "page", "section" or "slide"
+    unit: str = "line"  # what source_line counts: "line", "page", "section", "slide" or "row"
+    rows: list[tuple[str, int]] = field(default_factory=list)  # for "row": the sheet, and the row or 0 for its name
     # For the pictures that it links to, see linked.py:
     root: Path | None = None  # the folder of the project, which they have to be in
     exclude: tuple[str, ...] = ()
@@ -60,14 +61,24 @@ class Doc:
     def source_line(self, line: int) -> int:
         return self.linemap[line - 1] if self.linemap else line
 
+    def number(self, line: int) -> str:
+        """What stands beside a line in the original, if it has such numbers."""
+        n = self.source_line(line)
+        if self.unit == "row":
+            return str(self.rows[n - 1][1] or "")
+        return str(n) if self.unit == "line" else ""
+
     def place(self, n: int) -> str:
-        """How reports write a source line, a page, a section or a slide."""
+        """How reports write a source line, a page, a section, a slide or a row."""
         if self.unit == "line":
             return f"{self.name}:{n}"
         if self.unit == "page":
             return f"{self.name} p. {n}"
         if self.unit == "slide":
             return f"{self.name} slide {n}"
+        if self.unit == "row":
+            sheet, row = self.rows[n - 1]
+            return f'{self.name}, sheet "{sheet}"' + (f", row {row}" if row else "")
         if not n:  # before the first heading
             return self.name
         title = self.markup.plain(self.markup.headings(self.lines)[n - 1][2])

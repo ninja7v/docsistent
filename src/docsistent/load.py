@@ -85,8 +85,7 @@ def _fetch(url: str, own: bool | None = None) -> Doc:
         c = kind.read(body, charset)
     except ValueError as e:
         raise NotADocument(f"{url}: {e}") from e
-    more = {"links": c.links, "linemap": c.linemap, "markup": c.markup, "unit": c.unit, "inline": c.inline}
-    return Doc(url, c.lines, url=final, own=own, **more)
+    return Doc(url, url=final, own=own, **vars(c))
 
 
 def _folder(url: str) -> tuple[str, str]:
@@ -231,7 +230,7 @@ def _crawl(
             except ValueError:  # malformed address
                 continue
             if not re.search(
-                r"\.(png|jpe?g|gif|svg|webp|pdf|docx|odt|pptx|odp|zip|gz|js|css|xml|ico)$", nxt, re.IGNORECASE
+                r"\.(png|jpe?g|gif|svg|webp|pdf|docx|odt|pptx|odp|xlsx|xlsm|zip|gz|js|css|xml|ico)$", nxt, re.IGNORECASE
             ):
                 seen.add(nxt)
                 queue.append(nxt)
@@ -245,8 +244,7 @@ def _read(path: Path, name: str, root: Path | None = None, exclude: Iterable[str
         c = format_of(path.name).read(path.read_bytes())
     except (OSError, ValueError) as e:
         raise LoadError(f"cannot read {path}: {e}") from e
-    more = {"links": c.links, "linemap": c.linemap, "markup": c.markup, "unit": c.unit, "inline": c.inline}
-    return Doc(name, c.lines, path=path, root=root, exclude=tuple(exclude), **more)
+    return Doc(name, path=path, root=root, exclude=tuple(exclude), **vars(c))
 
 
 def _project(folder: Path) -> Path:
@@ -313,7 +311,7 @@ def load(
                 for f in p.rglob("*")
                 if f.is_file()
                 and f.suffix.lower() in SUFFIXES
-                and not f.name.startswith("~$")  # Word's mark for a document that is open
+                and not f.name.startswith("~$")  # the mark of Word and Excel for a document that is open
                 and not any(x.startswith(".") or x in SKIP_DIRS for x in f.relative_to(p).parts)
             )
             if not found:
