@@ -179,7 +179,7 @@ This is new and only works with Claude so far: docsistent does not send pictures
 It covers PDF, Word (.docx) and PowerPoint (.pptx) files, and pictures that Markdown, HTML and other text files link to.
 
 ```sh
-docsistent manuals/ --images --dry-run   # free: how many pictures would be read
+docsistent manuals/ --images --dry-run   # no AI: how many pictures would be read
 docsistent manuals/ --images
 ```
 
@@ -188,13 +188,15 @@ docsistent manuals/ --images
 2. A model writes down what each picture shows, and this is checked together with the text.
 3. Before a contradiction with a picture is reported, a second model looks at the picture again, without being told what is suspected.
    The report says whether it agreed, or whether you should check the picture yourself. If the picture turns out to agree with the text, nothing is reported.
+   Without a second model (`--second-reader none`, or another `--model`), the first one looks again. That is weaker support, and the report says so.
 
 Diagrams made of shapes in Word and PowerPoint need no model: which boxes an arrow connects is taken from the file.
 Often only positions are stored, so an arrow counts if its ends clearly touch two shapes, or point at them from close by. Lines that branch, as in organisation charts, are followed if all of their ends are clear.
 Other lines are listed as "not checked", except those that look like mere rules.
 
 Pictures that a text file links to are read if they are in the same Git repository, or without one in the checked folder, so that a document from somebody else cannot send your private pictures to the AI provider.
-Pictures on the web are only downloaded for pages that you check on the web. Of SVG drawings, the texts are compared, which needs no model, but not what the lines connect.
+Pictures on the web are only downloaded for pages that you check on the web, also with `--dry-run`, as icons can only be told apart then. At most 20 are downloaded for each one that `--max-images` allows, and 10 MB.
+Of SVG drawings, the texts are compared, which needs no model, but not what the lines connect.
 
 Each picture costs one small call, in our tests $0.02 to $0.03 at list price with the second look. More than 50 are refused until you accept them with `--max-images N`.
 What was left out or could not be read stays listed as "not checked".

@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import binascii
 import re
+import threading
 import urllib.parse
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
@@ -22,7 +23,10 @@ from .document import Doc
 from .load import LoadError, excluded, fetch
 from .safe import join
 
-MOST_BYTES = 20_000_000
+MOST_BYTES = 3_500_000  # what models accept, as it is a third more when sent as text
+# What is downloaded for each picture that may be read. Most are icons, but that only shows afterwards.
+DOWNLOADS_EACH = 20
+BYTES_EACH = 10_000_000
 MOST_SVG = 3_000_000
 SITE_FOLDERS = ("", "static", "public")  # where the generators of sites look for /images/a.png
 SUFFIXES = ("", ".png", ".jpg", ".jpeg")  # LaTeX leaves them out
@@ -32,16 +36,17 @@ class Missing(Exception):
     """Why there is no picture."""
 
 
-def pictures(docs: Iterable[Doc]) -> list[dict]:
-    """The arguments of a `Picture` for each. Those that cannot be had tell why."""
+def pictures(docs: Iterable[Doc], most: int) -> list[dict]:
+    """The arguments of a `Picture` for each. Those that cannot be had tell why. `most` of them may be read, which also
+    limits the downloads."""
     found = [(doc, n, target) for doc in docs for n, target in doc.markup.images(doc.lines) if not doc.badge(target)]
     urls = {}
     for doc, _, target in found:
         if doc.url and (url := _address(doc, target)):
             urls.setdefault(url, doc)
-    with ThreadPoolExecutor(8) as pool:
-        answers = dict(zip(urls, pool.map(_download, urls, urls.values()), strict=True))
+    answers = _downloads(urls, most)
     out = []
+    kept: dict[bytes, bytes] = {}  # one copy of each, however often it is linked
     for doc, n, target in found:
         name = "inline image" if target.startswith("data:") else unescape(target)
         x = {"doc": doc.name, "part": doc.source_line(n), "line": n, "name": name, "data": b""}
@@ -51,7 +56,7 @@ def pictures(docs: Iterable[Doc]) -> list[dict]:
             data = answers[url] if url else _local(doc, target)
             if isinstance(data, Missing):
                 raise data
-            x["data"] = data
+            data = x["data"] = kept.setdefault(data, data)
             if _is_svg(data) and len(data) > MOST_SVG:
                 raise Missing("too large to read")
             if _is_svg(data):
@@ -70,6 +75,25 @@ def _address(doc: Doc, target: str) -> str | None:
         return url if urllib.parse.urlsplit(url).scheme in ("http", "https") else None
     except ValueError:
         return None
+
+
+def _downloads(urls: dict[str, Doc], most: int) -> dict[str, bytes | Missing]:
+    left, lock = most * BYTES_EACH, threading.Lock()
+    over = Missing("not downloaded: too many or too large pictures; a higher --max-images allows more")
+
+    def one(url: str) -> bytes | Missing:
+        nonlocal left
+        if left <= 0:
+            return over
+        data = _download(url, urls[url])
+        if isinstance(data, bytes):
+            with lock:
+                left -= len(data)
+        return data
+
+    first = list(urls)[: most * DOWNLOADS_EACH]
+    with ThreadPoolExecutor(8) as pool:
+        return dict.fromkeys(urls, over) | dict(zip(first, pool.map(one, first), strict=True))
 
 
 def _download(url: str, doc: Doc) -> bytes | Missing:

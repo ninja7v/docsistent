@@ -166,6 +166,22 @@ def test_cli_failures(claude, answer, error, calls):
     assert len(seen) == calls
 
 
+BAD = [{}, {"x": 1}, {"x": None}, {"x": "ok", "y": "more"}]
+
+
+@pytest.mark.parametrize("answer", BAD)
+def test_an_answer_of_another_form_is_refused_and_not_saved(server, claude, tmp_path, answer):
+    server["blocks"] = [{"type": "text", "text": json.dumps(answer)}]
+    with pytest.raises(LLMError, match="form"):
+        LLM("api", cache=tmp_path).ask("s", "p", SCHEMA)
+    assert len(server["requests"]) == 2  # asked again once
+    seen = claude({"structured_output": answer, "total_cost_usd": 0.5})
+    llm = LLM("cli", cache=tmp_path)
+    with pytest.raises(LLMError, match="form"):
+        llm.ask("s", "p", SCHEMA)
+    assert len(seen) == 2 and llm.cost == 1 and not list(tmp_path.glob("*.json"))
+
+
 def test_a_saved_answer_of_another_form_is_not_used(claude, tmp_path):
     claude({})
     llm = LLM("cli", cache=tmp_path)

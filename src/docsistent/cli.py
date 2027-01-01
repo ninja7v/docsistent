@@ -154,7 +154,8 @@ def parser() -> argparse.ArgumentParser:
         type=int,
         default=50,
         metavar="N",
-        help="refuse to start if there are more different pictures to read than this (default 50)",
+        help="refuse to start if there are more different pictures to read than this (default 50); "
+        "also limits how many are downloaded for web pages, to 20 times as many",
     )
     p.add_argument(
         "--max-calls",
@@ -286,13 +287,16 @@ def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
         out.append("Two models read everything; --second-reader none leaves one out, which costs less but finds less.")
     pictured = 0
     if a.images:
-        found, able = pictures.find(docs)
+        found, able = pictures.find(docs, a.max_images)
         send = pictures.distinct(found)
         pictured = len(send)
         out.append(
             f"Pictures: {len(send)} small calls. {len(found)} found in {len(able)} documents, "
             f"{sum(bool(p.why_not) and not p.statements for p in found)} of them left out."
         )
+        web = {d.name for d in docs if d.url}
+        if any(p.data and p.doc in web for p in found):
+            out.append("To count them, the pictures of the web pages were downloaded.")
         if why := _no_images(a):
             out.append(why)
         if len(send) > a.max_images:

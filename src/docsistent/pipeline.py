@@ -74,6 +74,7 @@ class Finding:
     suggestion: str = ""
     # For findings about a picture, after a second look at it: "confirmed", or "potential" if that did not settle it.
     seen: str = ""
+    same_model: bool = False  # the second look was by the model that read the picture, so it is weaker support
 
 
 @dataclass
@@ -209,7 +210,7 @@ class Checker:
 
     def with_pictures(self, docs: list[Doc], res: Result) -> list[Doc]:
         """The documents with what their pictures state. Every picture that is not compared stays listed, with why."""
-        found, able = pictures.find(docs)
+        found, able = pictures.find(docs, self.max_images)
         jobs = pictures.distinct(found)
         self.log(f"{len(found)} pictures in {len(able)} documents, {len(jobs)} to read")
         if len(jobs) > self.max_images:
@@ -241,7 +242,10 @@ class Checker:
         return next((lines[n] for n in range(e.line, e.end + 1) if n in lines), None)
 
     def look_again(self, judged: list[Finding], res: Result) -> None:
-        """A picture can be misread, so another model looks at it before a finding is based on it."""
+        """A picture can be misread, so it is looked at again before a finding is based on it.
+
+        Another model does that, if there is one.
+        """
         about = [
             f
             for f in judged
@@ -261,12 +265,12 @@ class Checker:
             ]
 
         for f in about:
-            f.seen = "potential"
+            f.seen, f.same_model = "potential", self.readers[-1] is None
         for f, answers in self._map(one, about, "picture", res, required=False):
             # What is unclear or missing can be so although the picture shows all of it.
             if "misread" in answers or ("agrees" in answers and f.verdict == "contradiction"):
                 why = "did not agree with the first" if "misread" in answers else "found that it shows all of this"
-                f.verdict, f.seen = "fine", ""
+                f.verdict, f.seen, f.same_model = "fine", "", False
                 f.explanation = f"A second look at the picture {why}. {f.explanation}"
             elif all(x == "confirmed" for x in answers):
                 f.seen = "confirmed"

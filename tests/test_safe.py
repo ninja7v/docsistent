@@ -10,7 +10,7 @@ import pytest
 
 from docsistent import chat, links
 from docsistent.llm import LLM, LLMError
-from docsistent.load import LoadError, load
+from docsistent.load import LoadError, fetch, load
 from docsistent.load import _fetch as load_page
 from docsistent.safe import is_public, public_opener, which
 
@@ -118,6 +118,35 @@ def test_a_proxy_in_the_own_network_works(redirect, monkeypatch):
     monkeypatch.delenv("NO_PROXY", raising=False)
     with public_opener()("http://example.org/", timeout=5) as r:
         assert r.status == 200 and len(got) == 1
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "10.0.0.1", "169.254.169.254", "localhost", "wiki.inside.test"])
+def test_a_proxy_is_not_asked_for_the_own_network(redirect, monkeypatch, host):
+    url, got = redirect
+    redirect.to(None)
+    for name in ("http_proxy", "https_proxy"):
+        monkeypatch.setenv(name, url)
+    monkeypatch.setenv("no_proxy", "unused.test")
+    monkeypatch.setattr("docsistent.load.open_public", public_opener())  # it takes the proxy from the environment
+    lookup = socket.getaddrinfo
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda h, *a, **k: lookup("10.0.0.2" if h == "wiki.inside.test" else h, *a, **k)
+    )
+    for scheme in ("http", "https"):
+        with pytest.raises(LoadError, match="own network"):
+            fetch(f"{scheme}://{host}/a.png", False, 100)
+    assert not got
+
+
+def test_a_redirect_through_a_proxy_does_not_lead_into_the_own_network(redirect, monkeypatch):
+    url, got = redirect
+    redirect.to("http://localhost/a.png")
+    monkeypatch.setenv("http_proxy", url)
+    monkeypatch.setenv("no_proxy", "unused.test")
+    monkeypatch.setattr("docsistent.load.open_public", public_opener())
+    with pytest.raises(LoadError, match="own network"):
+        fetch("http://8.8.8.8/a.png", False, 100)
+    assert not got
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="only Windows looks in the current folder")

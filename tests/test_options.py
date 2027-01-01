@@ -343,3 +343,12 @@ def test_images_need_a_backend_that_can_see(run, capsys):
     assert run(Fake(), "--images", "--backend", "ollama", "--model", "m")[0] == 2
     assert "Pictures: 0 small calls" in run(Fake(), "--images", "--dry-run")[1]
     assert run(Fake(), "--images")[0] == 1  # nothing to read here, and the rest is checked as usual
+
+
+def test_a_dry_run_tells_that_it_downloads_pictures(monkeypatch, capsys):
+    monkeypatch.setattr("docsistent.linked.fetch", lambda url, *a: (b"x", "image/png", None, url))
+    for text, told in (("![](a.png)", True), ("No picture.", False)):
+        page = Doc("x", [text], url="https://docs.example.com/x.html")
+        monkeypatch.setattr(cli, "load", lambda *a, page=page: [page])
+        assert cli.main(["https://docs.example.com/x.html", "--images", "--dry-run"]) == 0
+        assert ("were downloaded" in capsys.readouterr().out) is told

@@ -113,10 +113,14 @@ class Doc:
             out.append(line)
         return re.sub(r"\n{3,}", "\n\n", "\n".join(out))
 
+    @cached_property
+    def _headings(self) -> list:
+        return list(self.markup.headings(self.lines))
+
     def heading_path(self, line: int) -> list[str]:
         """Headings enclosing a 1-based line, outermost first."""
         path: list[tuple[int, str]] = []
-        for n, level, title in self.markup.headings(self.lines):
+        for n, level, title in self._headings:
             if n > line:
                 break
             path = [p for p in path if p[0] < level] + [(level, title)]

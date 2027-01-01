@@ -42,7 +42,9 @@ def place(r: Result, e) -> str:
 def basis(f: Finding) -> str:
     raised = {"reader": "found by reading", "solver": "found by solver search"}
     s = " and ".join(raised[x] for x in sorted(f.sources))
-    s += f"; {SEEN[f.seen]}" if f.seen else ""
+    if f.seen:
+        seen = SEEN[f.seen]
+        s += f"; {seen.replace('at the picture', 'at the picture by the same model', 1) if f.same_model else seen}"
     if not f.proved:
         return s + "; not confirmed by the solver, so check the wording yourself"
     s += {
@@ -217,6 +219,8 @@ def _plain(f: Finding) -> dict:
             del e["picture"]
     if not d["seen"]:
         del d["seen"]
+    if not d["same_model"]:
+        del d["same_model"]
     return d
 
 

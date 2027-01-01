@@ -18,8 +18,7 @@ from .formats import HTML, format_of
 
 SMALLEST = 48  # pixels; an icon
 SMALLEST_AREA = 10_000
-LARGEST = 8000  # pixels a side, and bytes: what Claude accepts
-MOST_BYTES = 3_500_000  # a third more when sent as text
+LARGEST = 8000  # pixels a side: what Claude accepts
 LOGO_AREA = 0.1  # of the page; a figure that is larger is not a logo, even if others look like it
 LOGO_PIXELS = 150_000  # the same for pictures whose size on the page is not known
 LOGO = 3  # the same picture in so many places says nothing about any of them
@@ -70,8 +69,9 @@ class Picture:
         return f"{high} {side}".strip()
 
 
-def find(docs: Iterable[Doc]) -> tuple[list[Picture], list[str]]:
-    """The pictures of the documents that can give them, and the names of these documents. Nothing is sent."""
+def find(docs: Iterable[Doc], most: int = 50) -> tuple[list[Picture], list[str]]:
+    """The pictures of the documents that can give them, and the names of these documents. Nothing is sent, but those of
+    web pages are downloaded, within limits that follow from how many may be read (`most`)."""
     docs = list(docs)
     able, texts = [], []
     out: list[Picture] = []
@@ -90,22 +90,26 @@ def find(docs: Iterable[Doc]) -> tuple[list[Picture], list[str]]:
             continue
         able.append(doc.name)
         seen = set()
+        data = {x: base64.b64decode(x) for x in {x["data"] for x in given}}
         for x in given:
-            x = x | {"doc": doc.name, "data": base64.b64decode(x["data"]), "certain": bool(x.get("statements"))}
+            x = x | {"doc": doc.name, "data": data[x["data"]], "certain": bool(x.get("statements"))}
             p = Picture(**x)
             same = (p.part, p.identity, p.key, p.caption)
             if same not in seen:  # Office can store a picture twice, for older versions
                 seen.add(same)
                 out.append(p)
-    out += [Picture(**x) for x in linked.pictures(texts)]
+    out += [Picture(**x) for x in linked.pictures(texts, max(1, most))]
     able += [x for x in dict.fromkeys(p.doc for p in out if p.line) if x not in able]
     places = Counter(same for same, _, _ in {(p.identity, p.doc, p.part) for p in out})
+    once = set()
     for p in out:
         if not p.certain:
             p.media, size = kind_of(p.data)
             p.why_not = p.why_not or useless(p, size, places[p.identity])
-        elif p.line and places[p.identity] >= LOGO:  # its texts would be repeated as often
-            p.statements, p.why_not = [], f"repeated in {places[p.identity]} places, like a logo"
+        elif p.line and places[p.identity] >= LOGO:  # its texts would be paid for as often
+            if p.identity in once:
+                p.statements, p.why_not = [], f"repeated in {places[p.identity]} places and compared once"
+            once.add(p.identity)
     return out, able
 
 
@@ -118,7 +122,7 @@ def useless(p: Picture, size: tuple[int, int], places: int) -> str:
     large = large or (p.line and size[0] * size[1] > LOGO_PIXELS)
     if places >= LOGO and not p.caption and not large:
         return f"repeated in {places} places, like a logo"
-    if max(size) > LARGEST or len(p.data) > MOST_BYTES:
+    if max(size) > LARGEST or len(p.data) > linked.MOST_BYTES:
         return "too large to send"
     return ""
 
@@ -167,7 +171,7 @@ def left_out(pictures: list[Picture]) -> list[tuple[str, int, str]]:
     groups: dict[tuple, list[Picture]] = {}
     for n, p in enumerate(pictures):
         if p.why_not:
-            minor = p.why_not.startswith(("too small", "repeated"))
+            minor = p.why_not.startswith(("too small", "repeated", "not downloaded"))
             groups.setdefault((p.doc, p.why_not) if minor else (p.doc, n), []).append(p)
     return [
         (g[0].doc, g[0].part, f"{g[0].label}{f' and {len(g) - 1} more' if len(g) > 1 else ''} ({g[0].why_not})")

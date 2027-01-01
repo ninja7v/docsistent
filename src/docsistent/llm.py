@@ -345,9 +345,9 @@ class LLM:
                 data = json.loads(answer)
             except ValueError:
                 continue
-            if isinstance(data, dict):
+            if fits(data, schema):
                 return data
-        raise LLMError("the model returned invalid JSON")
+        return parse(texts[-1] if texts else "", schema)  # tells what is wrong with it
 
     def _cli(self, system, prompt, schema, effort, stage, model, images=None) -> dict:
         # No tools, no user settings, neutral folder: the documents are untrusted input.
@@ -405,4 +405,4 @@ class LLM:
             why = str(out.get("result"))[:400]
             stop = re.search(r"hit your .*limit|usage limit|credit balance|/login|authenticat", why, re.I)
             raise (Unavailable if out.get("is_error") and stop else LLMError)(f"claude gave no usable answer: {why}")
-        return out["structured_output"]
+        return parse(out["structured_output"], schema)

@@ -1,6 +1,7 @@
 """Finds the pictures of a document, with their place and the text around them. Nothing is recognised in them here."""
 
 import base64
+import functools
 import hashlib
 import io
 import json
@@ -20,6 +21,11 @@ CELL = 6  # points: what is closer than this belongs together
 APART = 40  # points: so far, if there is no text between, as dimensions are drawn at a distance from the part
 
 
+@functools.cache  # Office files show one picture on many slides
+def encoded(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
 def found(part: int, name: str, data: bytes, box=None, caption="", around=(), alt="", **more) -> dict:
     """`box` is left, top, right and bottom as parts of the page. There can also be:
 
@@ -31,7 +37,7 @@ def found(part: int, name: str, data: bytes, box=None, caption="", around=(), al
     return {
         "part": part,
         "name": name,
-        "data": base64.b64encode(data).decode(),
+        "data": encoded(data),
         "box": [round(min(max(x, 0), 1), 3) for x in box] if box else None,
         "caption": " ".join(caption.split()),
         "around": [" ".join(x.split()) for x in around if x and x.strip()],

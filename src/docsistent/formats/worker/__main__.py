@@ -116,6 +116,10 @@ if __name__ == "__main__":
         body = sys.stdin.buffer.read()
         if kind.endswith("-pictures"):
             answer = only_pictures(body, kind.removesuffix("-pictures"))
+            data = {}  # each picture once, with its number where it is used
+            for x in answer["pictures"]:
+                x["data"] = data.setdefault(x["data"], len(data))
+            answer["data"] = list(data)
         else:
             answer = (pdf if kind == "pdf" else office)(body, kind)
     except Exception as e:  # each library has its own

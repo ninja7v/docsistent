@@ -147,8 +147,40 @@ def test_the_texts_of_an_svg_drawing_are_compared(project, tmp_path):
     old = "<svg><foreignObject><div>Port 6380</div></foreignObject><text>Port 6...</text><text>Host</text>"
     (tmp_path / "project/docs/guide/b.svg").write_text(old + "<text>Text is not SVG - cannot display</text></svg>")
     assert project("![Flow](b.svg)")[0].statements == ['It has the texts "Port 6380", "Host".']
-    again = project("\n\n".join(["![Flow](a.svg)"] * 3))
-    assert all(not x.statements and "like a logo" in x.why_not for x in again)
+
+
+def test_a_drawing_on_many_pages_is_compared_once(project, tmp_path):
+    svg = "<svg><text>Port 6380</text><text>Host</text></svg>"
+    (tmp_path / "project/docs/guide/a.svg").write_text(svg, encoding="utf-8")
+    first, *others = project("\n\n".join(["![Flow](a.svg)"] * 4))
+    assert first.statements == ['It has the texts "Port 6380", "Host".']
+    assert len(others) == 3 and all(not x.statements and "compared once" in x.why_not for x in others)
+
+
+def test_downloads_are_limited(monkeypatch):
+    asked = []
+
+    def fetch(url, own, limit):
+        asked.append(url)
+        assert limit <= 3_500_000  # more cannot be sent anyway
+        return BIG, "image/png", None, url
+
+    monkeypatch.setattr(linked, "fetch", fetch)
+    page = Doc("x", [f"![]({n}.png)" for n in range(5000)], url="https://docs.example.com/x.html")
+    found, _ = X.find([page], 2)
+    assert len(asked) == 2 * linked.DOWNLOADS_EACH and len(found) == 5000
+    assert found[0].data and "--max-images" in found[-1].why_not and not found[-1].data
+    assert len([x for x in X.left_out(found) if "not downloaded" in x[2]]) == 1  # not a line for each
+    asked.clear()
+    monkeypatch.setattr(linked, "BYTES_EACH", len(BIG) * 2)
+    found, _ = X.find([page], 2)
+    assert 4 <= len(asked) < 4 + 8  # those that were already running
+    assert sum(bool(x.data) for x in found) == len(asked)
+
+
+def test_a_picture_with_many_links_is_kept_once(project):
+    found = project("![](<img/a b.png>)\n\n" * 50)
+    assert len(found) == 50 and len({id(x.data) for x in found}) == 1
 
 
 def test_a_large_picture_on_many_pages_is_no_logo(project, tmp_path):

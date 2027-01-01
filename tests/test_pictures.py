@@ -1,5 +1,6 @@
 """Pictures: finding them in documents, reading them and checking what they say. No model is asked."""
 
+import base64
 import io
 import json
 import struct
@@ -160,10 +161,10 @@ def check(tmp_path, monkeypatch):
     monkeypatch.setattr(X, "kind_of", lambda data: ("image/png", (300, 200)))
     (tmp_path / "a.docx").write_bytes(body)
 
-    def go(eyes, max_images=9, **kw):
+    def go(eyes, max_images=9, readers=(None, "other"), **kw):
         docs = load([str(tmp_path / "a.docx")])
         docs[0].name = "a.docx"
-        return Checker(eyes, readers=(None, "other"), max_images=max_images, **kw).run(docs)
+        return Checker(eyes, readers=readers, max_images=max_images, **kw).run(docs)
 
     return go
 
@@ -183,6 +184,12 @@ def test_a_contradiction_with_a_picture_is_confirmed_by_a_second_look(check):
         assert "1 picture compared with the text" in out
     evidence = json.loads(FORMATS["json"](res))["findings"][0]["evidence"]
     assert evidence[0]["picture"] == "Figure 1: Pressure" and "picture" not in evidence[1]
+
+
+def test_the_report_tells_if_the_same_model_looked_twice(check):
+    two, one = check(Eyes()), check(Eyes(), readers=(None,))
+    assert "same model" not in FORMATS["text"](two) and "same_model" not in FORMATS["json"](two)
+    assert "by the same model agrees" in FORMATS["text"](one) and '"same_model": true' in FORMATS["json"](one)
 
 
 @pytest.mark.parametrize("second", [("unclear", "contradicts"), ("shows", "unclear"), ()])
@@ -286,6 +293,13 @@ def shape(number, said, where=""):
         f'<p:sp><p:nvSpPr><p:cNvPr id="{number}" name="x"/></p:nvSpPr>{where}'
         f"<p:txBody><a:p><a:r><a:t>{said}</a:t></a:r></a:p></p:txBody></p:sp>"
     )
+
+
+def test_a_picture_that_is_shown_often_is_passed_on_once():
+    pics = [f'<p:pic><p:blipFill><a:blip r:embed="i1"/></p:blipFill>{at(0, n, 50, 50)}</p:pic>' for n in range(20)]
+    found = slide(*pics)
+    assert len(found) == 20 and len({id(x["data"]) for x in found}) == 1
+    assert base64.b64decode(found[0]["data"]) == image()
 
 
 def test_images_on_a_slide_keep_their_place_part_and_own_caption():

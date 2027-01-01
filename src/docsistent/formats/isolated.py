@@ -27,4 +27,6 @@ def convert(kind: str, body: bytes) -> dict:
         raise ValueError(f"the {kind} reader crashed: {why or f'exit code {run.returncode}'}") from e
     if "error" in answer:
         raise ValueError(answer["error"])
+    for x in answer.get("pictures", ()):
+        x["data"] = answer["data"][x["data"]]
     return answer

@@ -97,15 +97,28 @@ class _PublicHTTPSConnection(http.client.HTTPSConnection):
         self._create_connection = _connect
 
 
-# A proxy is usually in the own network itself, and decides what can be reached through it.
+def _check_proxied(req: urllib.request.Request) -> None:
+    """A proxy is usually in the own network itself, so only what it is asked for is checked, not the connection to it.
+
+    It looks up the name again, and only it knows some names. What those lead to is for the proxy to decide.
+    """
+    if in_own_network(req.full_url):
+        raise OwnNetwork(urllib.parse.urlsplit(req.full_url).hostname)
+
+
 class _PublicHTTP(urllib.request.HTTPHandler):
     def http_open(self, req):
-        return self.do_open(http.client.HTTPConnection if req.has_proxy() else _PublicHTTPConnection, req)
+        if not req.has_proxy():
+            return self.do_open(_PublicHTTPConnection, req)
+        _check_proxied(req)
+        return self.do_open(http.client.HTTPConnection, req)
 
 
 class _PublicHTTPS(urllib.request.HTTPSHandler):
     def https_open(self, req):
         proxied = req.has_proxy() or req._tunnel_host
+        if proxied:
+            _check_proxied(req)
         connection = http.client.HTTPSConnection if proxied else _PublicHTTPSConnection
         return self.do_open(connection, req, context=self._context)
 
