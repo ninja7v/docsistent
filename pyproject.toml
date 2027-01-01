@@ -54,5 +54,6 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM", "C4", "RUF"]
 "src/docsistent/prompts.py" = ["E501"]
 "bench/forms.py" = ["E501"]
 "bench/bench.py" = ["E501"]
+"bench/tables.py" = ["RUF001"]  # the signs of real manuals
 "tests/test_formats.py" = ["E501"]
 "tests/test_latex.py" = ["E501"]

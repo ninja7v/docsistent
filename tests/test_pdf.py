@@ -1,9 +1,13 @@
 import json
+import re
+import time
+from types import SimpleNamespace
 
 import pytest
 
 from docsistent.document import Doc, locate
 from docsistent.formats import format_of, format_of_response, isolated
+from docsistent.formats.isolated import WORKER
 from docsistent.formats.pdf import _lines
 from docsistent.load import LoadError, load
 from docsistent.pipeline import Evidence, Finding, Result
@@ -61,6 +65,119 @@ def test_headings_are_found():
         text("Setup of the program", size=24) + text(*["The program needs a key and a name to start."] * 6, top=650)
     )
     assert [title for *_, title in doc.markup.headings(doc.lines)] == ["Setup of the program"]
+
+
+def placed(*words, size=12):
+    """Each word at its place, counted from the bottom left."""
+    return "".join(f"BT /F1 {size} Tf {x} {y} Td ({word}) Tj ET " for x, y, word in words)
+
+
+def rows(table, lefts, top=600, step=14):
+    return placed(
+        *((x, top - step * n, w) for n, row in enumerate(table) for x, w in zip(lefts, row, strict=True) if w)
+    )
+
+
+def box(x, y, width, height):
+    return f"{x} {y} {width} {height} re f "
+
+
+def tables(doc):
+    lines = [x for x in doc.lines if x.startswith("|") and "---" not in x]
+    return [[c.strip() for c in x.strip("|").split("|")] for x in lines]
+
+
+INTRO = text("The program reads these settings when it starts, and stops with a message if one is wrong.", size=11)
+SPARSE = [
+    ["Setting", "Windows", "Linux", "macOS"],
+    ["max_files", "", "1024", "256"],
+    ["max_path", "260", "4096", ""],
+    ["cache_days", "", "", "30"],
+    ["log_level", "2", "", "4"],
+]
+
+
+@pytest.mark.parametrize("lefts", [(72, 180, 260, 340), (72, 147, 206, 250)])
+@pytest.mark.parametrize("lines", ["", box(70, 614, 330, 1) + box(70, 596, 330, 0.5) + box(70, 540, 330, 1)])
+def test_values_stay_beside_their_names(lines, lefts):
+    """With empty cells and narrow gaps, as LaTeX makes them, each column became a text of its own."""
+    assert tables(read(INTRO + lines + rows(SPARSE, lefts))) == SPARSE
+
+
+def test_a_table_and_the_sentence_after_it_are_kept_apart():
+    after = text("These limits are checked when the program starts.", size=12, top=515)
+    doc = read(INTRO + rows(SPARSE, (72, 180, 260, 340)) + after)
+    assert tables(doc) == SPARSE and "These limits are checked when the program starts." in doc.lines
+
+
+def test_texts_that_go_on_in_their_cell_are_one_text():
+    table = [
+        ["Setting", "Meaning", "Default"],
+        ["timeout", "How long the program waits for the", "30 s"],
+        ["", "server before it gives up", ""],
+        ["retries", "How often it asks again when the", "3"],
+        ["", "server is busy", ""],
+    ]
+    assert tables(read(INTRO + rows(table, (72, 160, 380)))) == [
+        ["Setting", "Meaning", "Default"],
+        ["timeout", "How long the program waits for the server before it gives up", "30 s"],
+        ["retries", "How often it asks again when the server is busy", "3"],
+    ]
+
+
+def test_a_name_for_several_rows_is_given_in_each():
+    across = [(72, 400, y) for y in (620, 600, 560, 520)] + [(150, 320, y) for y in (580, 540)]
+    grid = "".join(box(a, y, b - a, 0.7) for a, b, y in across)
+    grid += "".join(box(x, 520, 0.7, 100) for x in (72, 150, 240, 320, 400))
+    words = [(76, 606, "Model"), (154, 606, "Mode"), (244, 606, "Power"), (324, 606, "Weight")]
+    for name, weight, y in (("A100", "12 kg", 580), ("B200", "19 kg", 540)):
+        words += [(76, y - 4, name), (324, y - 4, weight)]
+        words += [(154, y + 6, "eco"), (244, y + 6, f"{y} W"), (154, y - 14, "full"), (244, y - 14, f"{y + 9} W")]
+    assert tables(read(INTRO + grid + placed(*words))) == [
+        ["Model", "Mode", "Power", "Weight"],
+        ["A100", "eco", "580 W", "12 kg"],
+        ["A100", "full", "589 W", "12 kg"],
+        ["B200", "eco", "540 W", "19 kg"],
+        ["B200", "full", "549 W", "19 kg"],
+    ]
+
+
+def test_small_raised_digits_are_no_part_of_the_number():
+    number = placed((72, 600, "30")) + placed((85.5, 604.5, "1"), size=8) + placed((92, 600, "seconds"))
+    name = placed((72, 560, "I")) + placed((75.5, 564.5, "2"), size=8) + placed((80, 560, "C bus"))
+    doc = read(INTRO + number + name)
+    assert "30^1 seconds" in doc.text and "301" not in doc.text
+    assert "^2" not in doc.text  # the name is I2C
+
+
+def test_a_raised_digit_is_not_marked_in_another_number(monkeypatch):
+    """The library writes max\\_files, so the text before the digit is not found."""
+    monkeypatch.syspath_prepend(str(WORKER))
+    from tables import _marked
+
+    items = [SimpleNamespace(text=x) for x in ("max_files is 1234 or 30", "1", "more")]
+    raised = {1: "^1"}
+    assert _marked(r"max\_files is 1234 or 30 1 more", [0, 1, 2], items, raised) == r"max\_files is 1234 or 30 1 more"
+    assert _marked("files is 1234 or 30 1 more", [1, 2], items, raised) == "files is 1234 or 30 1 more"
+    items[0].text = "files is 1234 or 30"
+    assert _marked("files is 1234 or 30 1 more", [0, 1, 2], items, raised) == "files is 1234 or 30^1 more"
+
+
+def test_a_page_with_very_many_words_is_read_fast():
+    words = [(20 + c * 9, 20 + r * 5, "ab") for r in range(150) for c in range(60)]
+    started = time.monotonic()
+    read(placed(*words[::2], size=3) + placed(*words[1::2], size=6))
+    assert time.monotonic() - started < 5
+
+
+def test_other_layouts_are_left_alone():
+    left = ["The first column tells how to set up", "the program and what it needs to run"] * 5
+    right = ["The second column is about the daily", "work with it and about its settings"] * 5
+    doc = read(text(*left, size=11) + text(*right, size=11).replace(" 72 700 Td", " 320 700 Td"))
+    assert not tables(doc) and "set up the program" in doc.text and "daily work" in doc.text
+    bullets = [(72, 600 - 20 * n, "\\267") for n in range(4)]
+    texts = [(90, 600 - 20 * n, f"Point {n}") for n in range(4)] + [(250, 600 - 20 * n, f"Use {n}") for n in range(4)]
+    assert all(re.search(r"\w", row[0]) for row in tables(read(INTRO + placed(*bullets, *texts))))
 
 
 def test_similar_sentences_are_not_taken_for_a_header():

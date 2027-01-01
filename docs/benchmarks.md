@@ -53,6 +53,21 @@ python bench/labelled.py articles --backend openai --model MODEL --accept-cost -
 
 This costs money. Start with `articles`, which is the smaller one, and a limit.
 
+## Tables in PDF files
+
+`python bench/tables.py` is free: no model is asked. It prints 38 tables of the kinds that manuals have, with Edge or
+Chrome and with LaTeX, converts them as docsistent does, and looks up every value by its name and column title.
+
+| January 2027, 1,228 values | In the right place | Beside its name, but without a clear title | In a wrong place | Lost from its name |
+|---|---|---|---|---|
+| The library alone (liteparse 2.26) | 759 | 64 | 52 | 343 |
+| With `formats/worker/tables.py` | 1210 | 18 | 0 | 0 |
+
+The first row has 10 values fewer, because empty cells are not counted where a table was lost.
+These tables were also used to write the correction, so the second row does not say how it does on others. 12 real
+documents, such as data sheets and standards, were only compared by eye: 51 of 558 pages changed, most for the better.
+A page keeps what the library made of it if the corrected one would lack a letter or digit.
+
 ## The table of models
 
 `MODELS` in `src/docsistent/llm.py` says how much each model can read and whether it reads images.

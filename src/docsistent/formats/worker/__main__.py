@@ -10,6 +10,7 @@ MOST_DATA = 1 << 30  # of all pictures in one document, as text
 
 def pdf(body: bytes, kind: str) -> dict:
     from liteparse import LiteParse
+    from tables import corrected
 
     parser = LiteParse(
         output_format="markdown",
@@ -17,13 +18,16 @@ def pdf(body: bytes, kind: str) -> dict:
         image_mode="placeholder",
         keep_headers_footers=True,  # it takes similar sentences on two pages for a header and leaves out both
         include_complexity=True,
+        extract_blocks=True,  # these are for the tables
+        emit_word_boxes=True,
+        extract_vector_graphics=True,
         max_pages=1_000_000,  # it stops after 1000 by default
         quiet=True,
     )
     pages = [
         {
             "number": page.page_num,
-            "markdown": page.markdown,
+            "markdown": corrected(page),
             "text": " ".join(item.text for item in page.text_items),
             "scanned": "scanned" in page.complexity.reasons,
         }

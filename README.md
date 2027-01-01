@@ -452,6 +452,10 @@ Read these numbers with care too:
 - Whether the findings in the last row and the other 30 in the first set are real was only checked by reading them, with an AI, not by independent people.
 - The models may have seen these texts in training.
 
+**On current documentation**, where nobody had said what is wrong: PgBouncer, RQ, NATS (protocol reference), Requests, Dramatiq and Alertmanager, one run on January 1, 2027, 678k characters, $5.49.
+Of 31 contradictions reported, 23 are real and 8 true but trivial, such as sample output that does not add up. Two of the real ones had already been reported to the projects by other people.
+An AI checked them, mostly against the source code of the projects; the maintainers have not been asked yet.
+
 ### On pictures
 
 `bench/pictures.py` makes ten small PDF, Word and PowerPoint documents, each with a chart, a diagram, a technical drawing, a screenshot or a map.
@@ -590,7 +594,7 @@ It also found mistakes in the original texts, for example:
 - When they are not, drawings in a PDF that are not image files are not listed as skipped.
 - A scanned PDF must go through text recognition (OCR) first.
   Scanned pages among normal ones are listed with the pictures.
-  Formulas and complex tables can come out garbled, so check such findings in the PDF.
+  Formulas and complex tables, such as those with titles between the rows or whole paragraphs in the cells, can come out garbled, so check such findings in the PDF.
 - In a JSON report, `line` is a page, a slide or the number of a section for the documents listed in `units`.
 - Line numbers for web pages and HTML files refer to the HTML source.
 - Links are checked only in local Markdown, reStructuredText, AsciiDoc and LaTeX files.
