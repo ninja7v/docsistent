@@ -10,6 +10,7 @@ from .base import Format, prefixed_headings, unfenced
 class AsciiDoc(Format):
     suffixes = (".adoc",)
     checks_links = True
+    picture_folders = ("images", "assets/images")  # of Antora
 
     def _prose(self, lines):
         return unfenced(lines, r"(-{4,}|\.{4,}|\+{4,}|`{3,})(.*)")
@@ -18,9 +19,14 @@ class AsciiDoc(Format):
         return prefixed_headings(self._prose(lines), "=#")
 
     def images(self, lines):
+        folder = ""
         for i, line in self._prose(lines):
+            if m := re.match(r":(?:imagesdir:\s*(.*)|!imagesdir:|imagesdir!:)", line):
+                folder = (m[1] or "").strip().rstrip("/")
             for x in re.findall(r"\bimage::?([^\s:\[]+(?::[^\s\[]+)?)\[", line):
-                yield i + 1, x
+                x = x.replace("{imagesdir}", folder or ".")
+                fixed = re.match(r"[{/]|\w+:", x) or not folder or (folder != "." and x.startswith(f"{folder}/"))
+                yield i + 1, x if fixed else f"{folder}/{x}"
 
     def links(self, lines):
         """Besides "link" there is "xref", which follows the rules of Antora."""

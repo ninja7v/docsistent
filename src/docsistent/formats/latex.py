@@ -68,6 +68,7 @@ class Latex(Format):
     suffixes = (".tex", ".ltx")
     media_types = ("application/x-tex", "application/x-latex")
     checks_links = True
+    counts_from_main_file = True
 
     def read(self, body, charset=None):
         text = "\n".join(split_lines(decode(body, charset)))
@@ -88,6 +89,10 @@ class Latex(Format):
         prose = _Prose(lines)
         for m in _IMAGE.finditer(prose.text):
             yield prose.line(m), m[1].strip()
+
+    def shared_folders(self, lines):
+        found = re.findall(r"\\graphicspath\s*\{((?:\s*\{[^{}]*\})+)\s*\}", _Prose(lines).text)
+        return [x.strip() for folders in found for x in re.findall(r"\{([^{}]*)\}", folders)]
 
     def links(self, lines):
         """Besides "link" there are "input", another source file, and "label"."""

@@ -115,6 +115,8 @@ def find(docs: Iterable[Doc], most: int = 50) -> tuple[list[Picture], list[str]]
 
 def useless(p: Picture, size: tuple[int, int], places: int) -> str:
     if not p.media:
+        if p.data[:4] == b"\xd7\xcd\xc6\x9a" or p.data[40:44] == b" EMF":
+            return "a Windows drawing (EMF or WMF), which models cannot read; as PNG it could be"
         return "a format that models cannot read"
     if size[0] and (min(size) < SMALLEST or size[0] * size[1] < SMALLEST_AREA):
         return "too small to say much"

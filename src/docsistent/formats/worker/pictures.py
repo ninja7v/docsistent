@@ -392,6 +392,33 @@ def unclear(part: int, lines: int, where: str) -> dict:
     return found(part, f"{lines} line{'s' * many} {where}", b"", why_not=why)
 
 
+def smart_art(part: int, count: int) -> list[dict]:
+    """Its texts are read elsewhere, if the file has them where they can be found, but not how they belong together."""
+    name = f"{count} SmartArt diagram{'s' * (count > 1)}"
+    return [found(part, name, b"", why_not="of SmartArt, at most the texts are compared")] if count else []
+
+
+def old_drawings(body: bytes) -> list[dict]:
+    """SmartArt, and drawings as Word 2007 stores them. Where they are in the text is not known here."""
+    from archive import read
+    from diagrams import live
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(body)) as z:
+            data = read(z, z.getinfo("word/document.xml"))
+        if b"relIds" not in data and b"urn:schemas-microsoft-com:vml" not in data:
+            return []
+        parts = list(live(ET.fromstring(data)))
+    except (KeyError, ValueError, ET.ParseError, zipfile.BadZipFile):
+        return []
+    lines = sum(x.tag == f"{VML}line" or x.get(f"{VML_OFFICE}connectortype") is not None for x in parts)
+    out = smart_art(0, sum(x.tag == f"{DGM}relIds" for x in parts))
+    if lines:
+        why = "drawings in the format of Word 2007 cannot be read; saving the file with a newer Word converts them"
+        out.append(found(0, f"old drawings with {lines} line{'s' * (lines > 1)}", b"", why_not=why))
+    return out
+
+
 def word(document, shown: dict[str, list], drawn=()) -> list[dict]:
     """The images and diagrams of a Word text, with the paragraphs around them. In the document, the diagrams `drawn`
     are marks with their number."""
@@ -458,6 +485,9 @@ def word(document, shown: dict[str, list], drawn=()) -> list[dict]:
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+DGM = "{http://schemas.openxmlformats.org/drawingml/2006/diagram}"
+VML = "{urn:schemas-microsoft-com:vml}"
+VML_OFFICE = "{urn:schemas-microsoft-com:office:office}"
 
 
 def slides(body: bytes, names: list[str]) -> list[dict]:
@@ -506,6 +536,7 @@ def slides(body: bytes, names: list[str]) -> list[dict]:
             for i, (box, path, data, alt, visible) in enumerate(here):
                 name = path.rsplit("/", 1)[-1]
                 out.append(found(n, name, data, box, names_of.get(i, ""), around, alt, visible=visible))
+            out += smart_art(n, sum(1 for _ in slide.iter(f"{DGM}relIds")))
             try:
                 diagram = slideshapes.connected(slide)
             except (ValueError, OverflowError):

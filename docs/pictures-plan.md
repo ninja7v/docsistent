@@ -49,9 +49,12 @@ It is off by default (`--images`), as it costs money. `--dry-run` shows how many
    2,149 test files of LibreOffice), so what the ends of a line touch is computed. Unclear lines are listed, not guessed.
    Lines that branch, as in organisation charts, are followed if none of their ends is loose.
    The same rules (`formats/worker/diagrams.py`) apply to PowerPoint lines that are not attached to shapes.
-   Still to do: EMF and WMF files.
+   EMF and WMF files, SmartArt and the drawings of Word 2007 are listed as not checked, with the reason.
 3. Done: pictures that Markdown, HTML and other text files link to (`linked.py`), and the texts of SVG drawings, without AI.
    Finding them was tried on the documentation of FastAPI, Prometheus, Hugo and VS Code.
    Ten excerpts of these were then checked with Sonnet 5.6: a sentence that contradicts the screenshot was added to five,
-   and one that agrees to the other five. All five were found, without a false alarm, for $0.29 (January 2027). Still to do: what the lines in an SVG connect.
+   and one that agrees to the other five. All five were found, without a false alarm, for $0.29 (January 2027).
+   What the lines in an SVG connect is read from the data of draw.io, Excalidraw, Graphviz, Mermaid and PlantUML, or else
+   from the positions (`formats/worker/svg.py`). Tried on 100 drawings with texts from public documentation: 376 connections
+   found, 281 lines unclear. Six of the drawings were compared with their pictures by eye, without finding a wrong one.
 4. Other providers.

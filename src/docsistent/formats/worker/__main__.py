@@ -4,6 +4,9 @@ import json
 import sys
 from xml.etree.ElementTree import ParseError
 
+MOST_MEMORY = 8 << 30
+MOST_DATA = 1 << 30  # of all pictures in one document, as text
+
 
 def pdf(body: bytes, kind: str) -> dict:
     from liteparse import LiteParse
@@ -107,21 +110,56 @@ def only_pictures(body: bytes, kind: str) -> dict:
     out = pictures.word(anydoc.to_document(marked, kind), pictures.crops(body), drawn or [])
     if drawn is None:
         out.append(pictures.found(0, "diagrams made of shapes", b"", why_not="their places in the file cannot be read"))
-    return {"pictures": out}
+    return {"pictures": out + pictures.old_drawings(body)}
+
+
+def drawing(body: bytes) -> dict:
+    import svg
+
+    out = svg.connected(body)
+    return {"statements": out.statements, "unclear": out.unclear}
+
+
+def shared(pictures: list[dict]) -> dict:
+    """With the data of each picture once, and its number where it is used."""
+    data: dict[str, int] = {"": 0}
+    size = 0
+    for x in pictures:
+        if x["data"] not in data:
+            size += len(x["data"])
+            if size > MOST_DATA:
+                x |= {"data": "", "why_not": "there are too many large pictures in this file"}
+        x["data"] = data.setdefault(x["data"], len(data))
+    return {"pictures": pictures, "data": list(data)}
+
+
+def limit_memory() -> None:
+    """A small file can need any amount. Without this, the computer would slow down until something else is ended."""
+    if sys.platform == "win32":
+        import memory
+
+        memory.limit(MOST_MEMORY)
+    elif sys.platform == "linux":  # macOS has no such limit
+        import resource
+
+        hard = resource.getrlimit(resource.RLIMIT_AS)[1]
+        most = MOST_MEMORY if hard == resource.RLIM_INFINITY else min(MOST_MEMORY, hard)
+        resource.setrlimit(resource.RLIMIT_AS, (most, hard))
 
 
 if __name__ == "__main__":
     kind = sys.argv[1]
     try:
+        limit_memory()
         body = sys.stdin.buffer.read()
         if kind.endswith("-pictures"):
-            answer = only_pictures(body, kind.removesuffix("-pictures"))
-            data = {}  # each picture once, with its number where it is used
-            for x in answer["pictures"]:
-                x["data"] = data.setdefault(x["data"], len(data))
-            answer["data"] = list(data)
+            answer = shared(only_pictures(body, kind.removesuffix("-pictures"))["pictures"])
+        elif kind == "svg":
+            answer = drawing(body)
         else:
             answer = (pdf if kind == "pdf" else office)(body, kind)
+    except MemoryError:
+        answer = {"error": f"reading it needs more than {MOST_MEMORY >> 30} GB of memory"}
     except Exception as e:  # each library has its own
         answer = {"error": str(e)}
     sys.stdout.buffer.write(json.dumps(answer).encode())

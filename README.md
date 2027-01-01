@@ -196,7 +196,11 @@ Other lines are listed as "not checked", except those that look like mere rules.
 
 Pictures that a text file links to are read if they are in the same Git repository, or without one in the checked folder, so that a document from somebody else cannot send your private pictures to the AI provider.
 Pictures on the web are only downloaded for pages that you check on the web, also with `--dry-run`, as icons can only be told apart then. At most 20 are downloaded for each one that `--max-images` allows, and 10 MB.
-Of SVG drawings, the texts are compared, which needs no model, but not what the lines connect.
+SVG drawings need no model either: their texts are compared, and what their lines connect.
+For drawings made with draw.io, Excalidraw, Graphviz, Mermaid or PlantUML this is taken from what the program wrote into the file, if it did, and otherwise from the positions, as above.
+How many lines stayed unclear is listed for each drawing.
+
+LaTeX pictures are also looked for in the folders of `\graphicspath`, and AsciiDoc pictures in `:imagesdir:` if the document sets it, and in the `images` folder of an Antora module.
 
 Each picture costs one small call, in our tests $0.02 to $0.03 at list price with the second look. More than 50 are refused until you accept them with `--max-images N`.
 What was left out or could not be read stays listed as "not checked".
@@ -533,8 +537,10 @@ It also found mistakes in the original texts, for example:
 <details>
 <summary><b>Smaller limits</b></summary>
 
-- With `--images`, these are not found: old Word diagrams (.docx files in the format of Word 2007) and SmartArt, of which at most the texts are read, in PowerPoint what comes from the layout, such as images and the places of titles,
-  in AsciiDoc and LaTeX pictures whose folder is set elsewhere (`imagesdir`, `\graphicspath`), and in PDF files drawings that are very small or look like a table. EMF and WMF images are listed, but cannot be read.
+- With `--images`, these are listed as "not checked", because they cannot be read: EMF and WMF images, SmartArt, of which at most the texts are read, and old Word diagrams with lines (.docx files in the format of Word 2007).
+  These are not found at all: in PowerPoint what comes from the layout, such as images and the places of titles, in AsciiDoc pictures whose folder is set outside the document (`imagesdir` in a site configuration), and in PDF files drawings that are very small or look like a table.
+- A line in an SVG drawing without the data of its program is only followed if its ends are clear. In 100 drawings from public documentation, that left about 4 in 10 lines unclear.
+- A document that needs more than 8 GB of memory to open is refused, except on macOS, where there is no such limit.
 - An accepted finding between two pictures hides later findings between the same two, as a model words what it sees differently each time.
 - Without `--images`, drawings in a PDF that are not image files are not listed as skipped.
 - A scanned PDF must go through text recognition (OCR) first.

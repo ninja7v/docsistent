@@ -33,6 +33,8 @@ class Format:
     media_types: tuple[str, ...] = ()  # those that only this format has
     converted = False
     checks_links = False
+    counts_from_main_file = False  # whether the paths of pictures do, also in the files that it includes
+    picture_folders: tuple[str, ...] = ()  # other places for them, beside a folder "pages" that the document is in
 
     def read(self, body: bytes, charset: str | None = None) -> Content:
         """Raises ValueError if this is not a document of this format."""
@@ -51,6 +53,10 @@ class Format:
 
     def images(self, lines: list[str]) -> Iterable[tuple[int, str]]:
         """(line, target) of the pictures, whose content is not read."""
+        return []
+
+    def shared_folders(self, lines: list[str]) -> Iterable[str]:
+        """Folders for the pictures of this document and of the files that it includes."""
         return []
 
     def pictures(self, body: bytes) -> list[dict] | None:

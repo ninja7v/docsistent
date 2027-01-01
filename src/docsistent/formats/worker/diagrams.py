@@ -143,7 +143,7 @@ def explain(group: list[Shape], out: Diagram) -> None:
         for x in (x for x in group if x.line):
             first, last = (said.get(n, set()) if n else set() for n in x.attached)
             if len(first) == len(last) == 1 and all(first | last) and first != last:
-                out.statements.append(sentence(*x.tips, *first, *last))
+                out.statements.append(sentence(*x.tips, *first, *last, x.said))
             else:
                 out.unclear += 1
         out.statements = list(dict.fromkeys(out.statements))
@@ -163,7 +163,7 @@ def explain(group: list[Shape], out: Diagram) -> None:
         if id(x) in told:
             continue
         if first.said and last.said and first.said != last.said:
-            out.statements.append(sentence(first.tip, last.tip, first.said, last.said))
+            out.statements.append(sentence(first.tip, last.tip, first.said, last.said, x.shape.said))
         elif id(x) in met or any(end.tip or end.said != "" for end in x.ends):  # others are only rules
             out.unclear += 1
     out.statements = list(dict.fromkeys(out.statements))
@@ -175,13 +175,15 @@ def tips(line) -> tuple[bool, ...]:
     return tuple(x is not None and x.get("type", "none") != "none" for x in ends)
 
 
-def sentence(at_first: bool, at_last: bool, first: str, last: str) -> str:
+def sentence(at_first: bool, at_last: bool, first: str, last: str, said: str = "") -> str:
+    """`said` is the text of the line itself."""
+    said = f' with the text "{said}"' if said else ""
     if at_first and at_last:
-        return f'An arrow in both directions connects "{first}" and "{last}".'
+        return f'An arrow in both directions{said} connects "{first}" and "{last}".'
     if at_first or at_last:
         a, b = (first, last) if at_last else (last, first)
-        return f'An arrow goes from "{a}" to "{b}".'
-    return f'A line connects "{first}" and "{last}".'
+        return f'An arrow{said} goes from "{a}" to "{b}".'
+    return f'A line{said} connects "{first}" and "{last}".'
 
 
 # --- lines ---------------------------------------------------------------

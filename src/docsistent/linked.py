@@ -20,6 +20,7 @@ from textwrap import shorten
 from bs4 import BeautifulSoup
 
 from .document import Doc
+from .formats.isolated import convert
 from .load import LoadError, excluded, fetch
 from .safe import join
 
@@ -45,6 +46,7 @@ def pictures(docs: Iterable[Doc], most: int) -> list[dict]:
         if doc.url and (url := _address(doc, target)):
             urls.setdefault(url, doc)
     answers = _downloads(urls, most)
+    shared = _shared_folders(docs)
     out = []
     kept: dict[bytes, bytes] = {}  # one copy of each, however often it is linked
     for doc, n, target in found:
@@ -53,7 +55,7 @@ def pictures(docs: Iterable[Doc], most: int) -> list[dict]:
         x |= {"alt": _description(doc.lines[n - 1], target), "around": _around(doc, n)}
         try:
             url = _address(doc, target) if doc.url else None
-            data = answers[url] if url else _local(doc, target)
+            data = answers[url] if url else _local(doc, target, shared)
             if isinstance(data, Missing):
                 raise data
             data = x["data"] = kept.setdefault(data, data)
@@ -64,6 +66,7 @@ def pictures(docs: Iterable[Doc], most: int) -> list[dict]:
         except Missing as e:
             x["why_not"] = str(e)
         out.append(x)
+    _add_connections([x for x in out if x.get("certain")])
     return out
 
 
@@ -105,7 +108,7 @@ def _download(url: str, doc: Doc) -> bytes | Missing:
         return Missing(f"it cannot be downloaded: {e}")
 
 
-def _local(doc: Doc, target: str) -> bytes:
+def _local(doc: Doc, target: str, shared: list[Path]) -> bytes:
     """The content of a picture that is a file, or in the document itself."""
     data = doc.inline.get(target, target)
     if data.startswith("data:"):
@@ -121,7 +124,7 @@ def _local(doc: Doc, target: str) -> bytes:
         raise Missing("its address is only filled in when the site is built")
     if not doc.path or re.match(r"[a-z][a-z0-9+.\-]+:|//", target, re.I):
         raise Missing("it is on the web, and only looked at for documents that are there too")
-    file = _file(doc, urllib.parse.unquote(re.split(r"[?#]", unescape(target))[0]))
+    file = _file(doc, urllib.parse.unquote(re.split(r"[?#]", unescape(target))[0]), shared)
     try:
         if file.stat().st_size > MOST_BYTES:
             raise Missing("too large to send")
@@ -130,11 +133,26 @@ def _local(doc: Doc, target: str) -> bytes:
         raise Missing("it cannot be read") from e
 
 
-def _file(doc: Doc, target: str) -> Path:
+def _shared_folders(docs: list[Doc]) -> list[Path]:
+    """Where the files of a LaTeX text look for pictures: often only the main file tells."""
+    return [join(d.path.parent, x) for d in docs if d.path for x in d.markup.shared_folders(d.lines) if _relative(x)]
+
+
+def _relative(target: str) -> bool:
+    try:
+        return bool(join(Path(), target))
+    except ValueError:
+        return False
+
+
+def _file(doc: Doc, target: str, shared: list[Path]) -> Path:
     root = (doc.root or doc.path.parent).resolve()
     folders = [doc.path.parent]
+    above = [x for x in doc.path.resolve().parents if x.is_relative_to(root)]
+    if doc.markup.counts_from_main_file:  # which is in one of the folders above
+        folders += [*shared, *above]
+    folders += [x.parent / y for x in above if x.name == "pages" for y in doc.markup.picture_folders]
     if target.startswith("/"):  # counted from the folder of the site, which is one of those above
-        above = [x for x in doc.path.resolve().parents if x.is_relative_to(root)]
         folders = [x / y for x in above for y in SITE_FOLDERS]
         target = target.lstrip("/")
     outside = False
@@ -183,11 +201,15 @@ def _is_svg(data: bytes) -> bool:
 
 def _labels(data: bytes) -> dict:
     """Models cannot look at an SVG file, but its texts can be compared."""
-    soup = BeautifulSoup(re.sub(rb"<\?xml[^>]*>", b"", data), "html.parser")
+    data = re.sub(rb"<(/?)(?:ns\d+|svg|html):", rb"<\1", data)  # some programs write <svg:text>
+    soup = BeautifulSoup(re.sub(rb"<\?xml[^<>]*>", b"", data), "html.parser")
     for x in soup(["style", "script", "title", "desc", "metadata", "defs"]):
         x.decompose()
     full = bool(soup("foreignobject"))  # diagram editors store each text again for old viewers, but shortened
-    texts = [" ".join(x.get_text(" ").split()) for x in soup(["text", "foreignobject"])]
+    for x in soup(["br", "p", "div", "li", "tr", "td", "tspan"]):  # others only change the look, also inside a word
+        x.insert_before(" ")
+        x.insert_after(" ")
+    texts = [" ".join(re.sub("[\u200b\ufeff]", "", x.get_text()).split()) for x in soup(["text", "foreignobject"])]
     texts = [x for x in dict.fromkeys(texts) if re.search(r"\w", x) and not (full and x.endswith("..."))]
     texts = [
         x for x in texts if not re.match(r"Text is not SVG|\[Not supported by viewer\]|Viewer does not support", x)
@@ -205,3 +227,29 @@ def _labels(data: bytes) -> dict:
         "certain": True,
         "why_not": "an SVG drawing, of which only the texts are compared",
     }
+
+
+def _add_connections(drawings: list[dict]) -> None:
+    """Adds what the lines connect, where that is clear."""
+
+    def read(data: bytes) -> dict:
+        try:
+            return convert("svg", data)
+        except ValueError:  # its texts are still of use
+            return {"statements": [], "unclear": 0}
+
+    different = list(
+        {x["data"]: None for x in drawings if re.search(rb"<(?:\w+:)?(?:path|line|polyline)\b", x["data"])}
+    )
+    with ThreadPoolExecutor(4) as pool:
+        found = dict(zip(different, pool.map(read, different), strict=True))
+    for x in drawings:
+        answer = found.get(x["data"])
+        if not answer:
+            continue
+        x["statements"] = x["statements"] + answer["statements"]
+        if n := answer["unclear"]:
+            lines = f"{n} of its lines connect" if n > 1 else "one of its lines connects"
+            x["why_not"] = f"an SVG drawing, of which it is not clear what {lines}"
+        elif answer["statements"]:
+            x["why_not"] = ""

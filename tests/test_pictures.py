@@ -295,6 +295,18 @@ def shape(number, said, where=""):
     )
 
 
+def test_what_cannot_be_read_in_office_files_is_listed():
+    art = '<p:graphicFrame><a:graphic><a:graphicData><d:relIds xmlns:d="{}/diagram"/></a:graphicData></a:graphic>'
+    art = art.format("http://schemas.openxmlformats.org/drawingml/2006") + "</p:graphicFrame>"
+    (found,) = slide(art)
+    assert found["part"] == 1 and "SmartArt" in found["name"] and found["why_not"]
+    line = '<w:r><w:pict><v:line xmlns:v="urn:schemas-microsoft-com:vml" from="0,0" to="9,9"/></w:pict></w:r>'
+    (found,) = format_of("a.docx").pictures(docx(p("Text", 0), f"<w:p>{line}</w:p>"))
+    assert found["name"] == "old drawings with 1 line" and "Word 2007" in found["why_not"]
+    emf = X.useless(pic(data=b"\1\0\0\0" + bytes(36) + b" EMF"), (0, 0), 1)
+    assert "EMF" in emf
+
+
 def test_a_picture_that_is_shown_often_is_passed_on_once():
     pics = [f'<p:pic><p:blipFill><a:blip r:embed="i1"/></p:blipFill>{at(0, n, 50, 50)}</p:pic>' for n in range(20)]
     found = slide(*pics)

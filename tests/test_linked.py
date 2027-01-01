@@ -77,6 +77,33 @@ def test_what_is_not_read(project, target, why, monkeypatch):
     assert why in x.why_not and not x.data and X.distinct([x]) == []
 
 
+def test_latex_pictures_count_from_the_main_file(tmp_path):
+    for n, name in enumerate(("fig/a.png", "plots/b.png", "chapters/c.png")):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_bytes(image(300, 200, n))
+    main = "\\graphicspath{{plots/}{../}{//server/share/}}\n\\input{chapters/one}\n"
+    (tmp_path / "main.tex").write_text(main, encoding="utf-8")
+    texts = [f"\\includegraphics[width=3cm]{{{x}}}\n\n" for x in ("fig/a", "b", "c.png", "gone")]
+    (tmp_path / "chapters/one.tex").write_text("".join(texts), encoding="utf-8")
+    found, _ = X.find(load([str(tmp_path)]))
+    assert [x.data for x in found] == [image(300, 200, n) for n in range(3)] + [b""]
+
+
+def test_asciidoc_pictures_in_a_folder_of_their_own(tmp_path):
+    for n, name in enumerate(("a.png", "shots/b.png", "modules/one/images/c.png")):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(image(300, 200, n))
+    (tmp_path / "modules/one/pages/deep").mkdir(parents=True)
+    text = "image::a.png[]\n\n:imagesdir: shots/\n\nimage::b.png[]\n\nimage::{imagesdir}/b.png[]\n"
+    text += "\n:imagesdir!:\n\nimage::a.png[]\n"
+    (tmp_path / "x.adoc").write_text(text, encoding="utf-8")
+    (tmp_path / "modules/one/pages/deep/y.adoc").write_text("image::c.png[]\n", encoding="utf-8")
+    found, _ = X.find(load([str(tmp_path)]))
+    data = {x.name: x.data for x in found}
+    assert [data[x] for x in ("a.png", "shots/b.png", "c.png")] == [image(300, 200, n) for n in range(3)]
+    assert len(found) == 5 and all(x.data for x in found)
+
+
 def test_links_to_files_outside_are_not_followed(project, tmp_path):
     try:
         (tmp_path / "project/docs/guide/img/link.png").symlink_to(tmp_path / "secret.png")
