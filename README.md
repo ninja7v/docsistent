@@ -126,7 +126,7 @@ Changing a file repeats the reading step for the parts it is in or is compared w
 | Documents | Word (`.docx`), LibreOffice Writer (`.odt`) | sections |
 | Presentations | PowerPoint (`.pptx`), LibreOffice Impress (`.odp`) | slides |
 
-Diagrams written as text (Mermaid, PlantUML, ASCII) are read; pictures are not.
+Diagrams written as text (Mermaid, PlantUML, ASCII) are read, and with Claude also [pictures](#comparing-pictures-with-the-text).
 Other file types are refused.
 
 <details>
@@ -152,17 +152,21 @@ Other file types are refused.
 
 ### All the options
 
+You only need to choose the model. The defaults are the settings that gave the best results in our tests without costing much more:
+how much is read at once, whether a second model reads along, whether pictures are read, and how small models are asked all follow from the model.
+
 | Option | Effect |
 |---|---|
-| `--passes 3` | Reads several times in different orders. Finds a little more. |
+| `--passes 2` | Reads several times in different orders. In our tests this found hardly more, and brought more false suspicions. |
 | `--mode deep` | Also translates every claim and lets the solver search. Slow and costly, little extra. |
 | `--fail-on gap` | Least serious verdict that makes the exit code 1: `contradiction` (default), `gap` (includes broken links; default with `--mode links`), `ambiguous`, `never`. |
 | `--batch-chars N` | Characters read at once, 600,000 by default. The newest models of most providers get more, 1.5 for every token they accept: about 1,500,000 for a limit of 1 million tokens. This does not apply to coding agents other than Claude Code. Antigravity gets 150,000, because it cuts longer messages. Ollama gets 40,000, which an ordinary computer can manage. Raise it if your model can read more, lower it if it has a small context. |
 | `--compare related` | How [large sets](#checking-many-documents-together) are compared: `all`, `related` or `auto` (default), which takes the one that sends less text. |
 | `--second-reader MODEL` | Another model of the same provider that also reads everything, because two models miss different things. `none` switches it off. Only the default Claude model has one by default. |
+| `--small-model` | Asks many short questions instead of a few long ones, for models that cannot manage long texts. On by default only for models in Ollama with fewer than 15 billion parameters. Larger models find more without it. |
 | `--check-urls` | Also requests the web addresses that local files link to. Only the answers 404 and 410 count as broken; other failures are mentioned on the terminal. |
 | `--accept-cost` | Allows a large check with an API key: over 1,000,000 characters to read, it is refused until you agree, because the owner of the key pays for it. Not accepted from `pyproject.toml`. |
-| `--images` | Also reads the pictures, see [below](#comparing-pictures-with-the-text). |
+| `--no-images` | Does not read the pictures, which Claude does by default, see [below](#comparing-pictures-with-the-text). |
 | `--accept ID` | Accepts only this finding, see [below](#accepting-findings). |
 | `--baseline FILE` | Hides the findings accepted in this file, see [below](#accepting-findings). |
 | `--max-calls N` | Stops after N model calls of any size, not counting cached answers. Useful with `--mode deep`, whose number of calls is not known in advance. The same command then continues where it stopped. |
@@ -176,13 +180,13 @@ Failed parts are listed as warnings in every format, including suspicions that c
 
 ### Comparing pictures with the text
 
-With `--images`, docsistent also reads charts, diagrams, technical drawings, screenshots, maps and photos, and reports where they contradict the text or each other.
-This is new and only works with Claude so far: docsistent does not send pictures to other providers yet, and stops before any call if you ask for it.
+With Claude, docsistent also reads charts, diagrams, technical drawings, screenshots, maps and photos, and reports where they contradict the text or each other.
+This is new and only works with Claude so far: docsistent does not send pictures to other providers yet. `--no-images` switches it off.
 It covers PDF, Word (.docx) and PowerPoint (.pptx) files, and pictures that Markdown, HTML and other text files link to.
 
 ```sh
-docsistent manuals/ --images --dry-run   # no AI: how many pictures would be read
-docsistent manuals/ --images
+docsistent manuals/ --dry-run     # no AI: how many pictures would be read
+docsistent manuals/ --no-images   # only the text
 ```
 
 1. The pictures are found on your computer. In a PDF this includes drawings that are not image files.
@@ -204,7 +208,7 @@ How many lines stayed unclear is listed for each drawing.
 
 LaTeX pictures are also looked for in the folders of `\graphicspath`, and AsciiDoc pictures in `:imagesdir:` if the document sets it, and in the `images` folder of an Antora module.
 
-Each picture costs one small call, in our tests $0.02 to $0.03 at list price with the second look. More than 50 are refused until you accept them with `--max-images N`.
+Each picture costs one small call, in our tests $0.02 to $0.03 at list price with the second look. At most 50 are read, those with a caption first; `--max-images N` changes that.
 What was left out or could not be read stays listed as "not checked".
 
 ### Accepting findings
@@ -237,7 +241,7 @@ baseline = "docsistent-baseline.json"
 fail-on = "gap"
 ```
 
-Also possible: `batch-chars`, `check-urls`, `compare`, `crawl`, `format`, `gitignore`, `images`, `max-batches`, `max-calls`, `max-cost`, `max-images`, `mode`, `model`, `passes`, `second-reader`, `workers`.
+Also possible: `batch-chars`, `check-urls`, `compare`, `crawl`, `format`, `gitignore`, `images`, `max-batches`, `max-calls`, `max-cost`, `max-images`, `mode`, `model`, `passes`, `second-reader`, `small-model`, `workers`.
 `accept-cost`, `backend`, `base-url`, `cache-dir`, `output` and `smt-dir` are refused, so that a repository you downloaded cannot choose who receives your documents, what you pay, which files are written or which saved answers are used.
 
 ### In GitHub Actions
@@ -364,7 +368,7 @@ Good to know:
 - With Ollama, docsistent asks for as much context as each text needs, whatever your Ollama settings say.
   More context takes more memory; lower `--batch-chars` if the model does not load.
 - Very small local models miss most mistakes, so an empty report from them means little.
-  On a PC with a 4 GB graphics card and 16 GB of memory, Gemma 4 E2B found 1 of the 9 errors in the httpx [benchmark](#how-well-it-works) in 14 minutes.
+  On a PC with a 4 GB graphics card and 16 GB of memory, Gemma 4 E2B found 2 of the 9 errors in the httpx [benchmark](#how-well-it-works) in 16 minutes.
   Gemma 4 E4B did better on three short pages, but was slower, and the benchmark had to be stopped because memory ran low.
 - Other local servers may cut long texts without saying so.
   Docsistent stops when the server reports far fewer tokens than were sent, but cannot notice a small cut.
@@ -423,6 +427,18 @@ With the default models, one run in December 2026, and for three of the rows a s
 One cheaper model instead of two (`--model claude-sonnet-5-6`) found 20 of the 25 in the articles, for $1.55. 6 of the articles without a known one got a finding, all of them real.
 One run in January 2027.
 
+**What the solver adds**, with two small models, on 63 other articles, 23 of them with a contradiction (January 2027, one run):
+
+| | Haiku 5.5: found | Haiku 5.5: articles without one that got a finding | Gemma 4 E2B: found | Gemma 4 E2B: articles without one that got a finding |
+|---|---|---|---|---|
+| The model alone, asked to find contradictions | 17 of 23 | 25 of 40 | 11 of 23 | 32 of 40 |
+| docsistent | 18 of 23 | 25 of 40 | 12 of 23 | 10 of 40 |
+| only the findings that the solver supports | 14 of 23 | 6 of 40 | 4 of 23 | 0 of 40 |
+
+The solver does not find more, but it shows which findings to trust: most of the false ones have no support.
+Gemma, which runs on an ordinary PC, was used with `--small-model`; without it, docsistent found 6 of 23.
+More is in [the protocol](https://github.com/ninja7v/docsistent/blob/main/docs/benchmarks.md#what-each-part-adds).
+
 Read these numbers with care too:
 
 - The sets are small, and the first row was not repeated (`--run 2` does that, see [the protocol](https://github.com/ninja7v/docsistent/blob/main/docs/benchmarks.md)): 17 of 17 is compatible with missing one in six.
@@ -442,6 +458,7 @@ In one version a sentence contradicts the picture, in the other it agrees. One r
 | 10 with a contradiction | 10 found, 9 of them confirmed by the second look |
 | 10 without | no false alarm |
 
+The cheaper Claude Haiku 5.5 found 9 of the 10, also without a false alarm, for about $0.04 (one run in January 2027).
 These pictures are clean and simple, and were made for this test.
 
 `bench/pictures_real.py` uses real pictures with claims by other people: 40 in each row, chosen at random, half of them with a wrong claim.
@@ -488,7 +505,10 @@ These are full checks with Claude Opus 5.6, **made before a second model read al
 | Redis | 151k chars | 10 of 10 | 9 | 0 of 5 | 88 s, $1.58 |
 | Redis inside Celery and redis.conf | 644k chars | 9, then 10 of 10 | 7, then 8 | 0 of 5 | 144 s, $6.33 |
 
-Read these numbers with care: one or two runs each, a small set, and errors written by the author of the tool.
+**Cheaper:** with `--model claude-haiku-5-5`, docsistent found 7, 8 and 9 of the 9 httpx errors in three runs, and 8 of the 10 in Redis, for $0.02 to $0.03 each and without false alarms on decoys.
+The solver supported 3 or 4 of them in each run.
+
+Read these numbers with care: one to three runs each, a small set, and errors written by the author of the tool.
 
 The reading step alone was measured again with today's version.
 Judging and proving come on top of these prices.
@@ -550,7 +570,7 @@ It also found mistakes in the original texts, for example:
   The judge is what filters these.
 - It checks documents against each other, not against the code.
   Consistent documentation can still be false.
-- Pictures are only read with `--images`, see [below](#comparing-pictures-with-the-text). Without it:
+- Pictures are only read with Claude, see [above](#comparing-pictures-with-the-text). With other models, or `--no-images`:
   their captions and descriptions are read, and so are text labels in SVG diagrams inside HTML pages.
   Every report except `--mode links` lists the pictures that were skipped, leaving out badges and images marked as decoration.
 - Results can vary between uncached runs.
@@ -558,12 +578,12 @@ It also found mistakes in the original texts, for example:
 <details>
 <summary><b>Smaller limits</b></summary>
 
-- With `--images`, these are listed as "not checked", because they cannot be read: EMF and WMF images, SmartArt, of which at most the texts are read, and old Word diagrams with lines (.docx files in the format of Word 2007).
+- When pictures are read, these are listed as "not checked", because they cannot be read: EMF and WMF images, SmartArt, of which at most the texts are read, and old Word diagrams with lines (.docx files in the format of Word 2007).
   These are not found at all: in PowerPoint what comes from the layout, such as images and the places of titles, in AsciiDoc pictures whose folder is set outside the document (`imagesdir` in a site configuration), and in PDF files drawings that are very small or look like a table.
 - A line in an SVG drawing without the data of its program is only followed if its ends are clear. In 100 drawings from public documentation, that left about 4 in 10 lines unclear.
 - A document that needs more than 8 GB of memory to open is refused, except on macOS, where there is no such limit.
 - An accepted finding between two pictures hides later findings between the same two, as a model words what it sees differently each time.
-- Without `--images`, drawings in a PDF that are not image files are not listed as skipped.
+- When they are not, drawings in a PDF that are not image files are not listed as skipped.
 - A scanned PDF must go through text recognition (OCR) first.
   Scanned pages among normal ones are listed with the pictures.
   Formulas and complex tables can come out garbled, so check such findings in the PDF.

@@ -24,6 +24,7 @@ ALLOWED = (
     "model",
     "passes",
     "second-reader",
+    "small-model",
     "workers",
 )
 # The file can come with somebody else's repository, so it must not decide who receives the documents
@@ -31,7 +32,7 @@ ALLOWED = (
 REFUSED = ("accept-cost", "backend", "base-url", "cache-dir", "output", "smt-dir")
 
 
-SWITCHES = ("check-urls", "gitignore", "images")
+SWITCHES = ("check-urls", "gitignore", "images", "small-model")
 
 
 class ConfigError(Exception):

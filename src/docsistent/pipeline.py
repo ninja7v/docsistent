@@ -9,9 +9,11 @@ translate each group and let the solver search it for conflicts.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from typing import NamedTuple
 
 from . import pictures
 from . import prompts as P
@@ -20,10 +22,12 @@ from .excerpt import excerpt, folded
 from .links import BrokenLink, check_links
 from .llm import LLMError, Unavailable
 from .logic import Conflict, Rule, RuleError, Theory, Var
+from .pairs import TOGETHER, Statement, holds, pairs, sentences, statements, suspicious
 from .related import SHARE, with_excerpts
 
 CLAIMS_PER_GROUPING = 500
 READ_CHARS = 600_000
+SMALL_CALLS = 500  # with a small model, unless it runs on this computer
 BILLED_CHARS = 1_000_000  # sent for reading, about 300,000 tokens: more than this can cost several dollars
 MAX_GROUP = 25
 VERDICTS = {"contradiction": 0, "gap": 1, "ambiguous": 2}
@@ -122,11 +126,16 @@ class Checker:
         compare: str = "auto",
         max_images: int = 0,
         billed: str = "",
+        small: bool = False,
+        all_images: bool = True,
     ):
         self.llm, self.mode, self.passes, self.workers = llm, mode, passes, workers
         self.max_batches, self.log, self.batch_chars = max_batches, log, batch_chars or READ_CHARS
         self.readers = readers  # models; None is the one that does everything else
         self.compare, self.max_images = compare, max_images
+        self.all_images = all_images  # refuse to start if there are more, instead of leaving some out
+        self.small = small  # the model is a small one, see pairs.py
+        self.sentences: dict[str, list[Statement]] = {}  # by document
         self.billed = billed  # the name of the API key that pays, until its owner has agreed to a large check
         self.origin: dict[str, dict[int, pictures.Picture]] = {}  # by document and line, for lines read from pictures
 
@@ -177,9 +186,14 @@ class Checker:
         if self.max_images:
             docs = self.with_pictures(docs, res)
         self.by_name = {d.name: d for d in docs}
-        candidates = self.read(docs, res)
+        candidates = self.close_read(docs, res) if self.small else self.read(docs, res)
         self.log(f"{len(candidates)} suspicions from reading")
         # From here on, what was found has been paid for: a failure must not lose it.
+        if self.small:
+            found = self.compared(docs, res)
+            self.log(f"{len(found)} suspicions from comparing similar statements")
+            candidates = self.cross_examined(candidates + found, res)
+            self.log(f"{len(candidates)} of them remain after asking again")
         if self.mode == "deep":
             try:
                 res.claims = self.extract(docs, res)
@@ -193,7 +207,7 @@ class Checker:
                     raise
                 res.stopped |= isinstance(e, Unavailable)
                 res.warnings.append(f"the search with the solver failed, so the result is incomplete ({e})")
-        merged = merge(candidates)
+        merged = merge(candidates, self._said if self.small else _lines)
         self.log(f"judging {len(merged)} distinct suspicions")
         judged = self._map(self.judge, merged, "judging", res, required=False, failed=res.unjudged)
         for f in judged:
@@ -219,13 +233,22 @@ class Checker:
         """The documents with what their pictures state. Every picture that is not compared stays listed, with why."""
         found, able = pictures.find(docs, self.max_images)
         jobs = pictures.distinct(found)
-        self.log(f"{len(found)} pictures in {len(able)} documents, {len(jobs)} to read")
+        if found:
+            self.log(f"{len(found)} pictures in {len(able)} documents, {len(jobs)} to read")
+        if not self.all_images:
+            extra = {p.key for p in jobs[self.max_images :]}
+            jobs = jobs[: self.max_images]
+            for p in found:
+                if p.key in extra and not p.certain:
+                    p.why_not = p.why_not or f"over the limit of {self.max_images} pictures, see --max-images"
         if len(jobs) > self.max_images:
             raise TooLarge(
                 f"there are {len(jobs)} different pictures to read (limit {self.max_images}). "
                 f"Accept that with --max-images {len(jobs)}, or leave --images out"
             )
-        self._limited(self.batches(docs))  # find out before paying for the pictures
+        self._small_limited(docs) if self.small else self._limited(
+            self.batches(docs)
+        )  # find out before paying for the pictures
         answers = self._map(lambda p: (p.key, pictures.read(self.llm, p)), jobs, "picture", res, required=False)
         read = dict(answers)
         for p in found:
@@ -452,16 +475,19 @@ class Checker:
     def _limited(self, batches: list) -> None:
         times = self.passes * len(self.readers)
         calls, sent = len(batches) * times, sum(chars(c) for b in batches for c in b) * times
+        self._agreed(sent)
+        if calls > self.max_batches:
+            raise TooLarge(
+                f"this needs {calls} large reading calls (limit {self.max_batches}). "
+                f"See the cost with --dry-run, then accept it with --max-batches {calls}, or check a smaller folder"
+            )
+
+    def _agreed(self, sent: int) -> None:
         if self.billed and sent > BILLED_CHARS:
             raise TooLarge(
                 f"this sends {sent:,} characters or more, which is billed to the owner of {self.billed}. "
                 "If you are the owner, look at --dry-run and then add --accept-cost. "
                 "A program that runs this for somebody has to ask that person first"
-            )
-        if calls > self.max_batches:
-            raise TooLarge(
-                f"this needs {calls} large reading calls (limit {self.max_batches}). "
-                f"See the cost with --dry-run, then accept it with --max-batches {calls}, or check a smaller folder"
             )
 
     def read(self, docs: list[Doc], res: Result) -> list[Finding]:
@@ -512,6 +538,80 @@ class Checker:
         if dropped:
             self.log(f"{dropped} suspicions left out, because what they quote is not in the documents")
         return out
+
+    # --- reading with small models ---------------------------------------
+
+    def close_read(self, docs: list[Doc], res: Result) -> list[Finding]:
+        """Every document by itself, in short parts. What conflicts between documents is left to `compared`."""
+        self._small_limited(docs)
+        lost = []
+
+        def one(c: Chunk) -> list[Finding]:
+            part = replace(c.doc, lines=c.doc.lines[c.start - 1 : c.end], linemap=None)
+            out = []
+            for x in self.llm.ask(P.PLAIN, f"{P.PLAIN_ASK}\n\n{part.text}", P.PLAIN_SCHEMA, "low", "read")[
+                "contradictions"
+            ]:
+                evidence = []
+                for q in x["sentences"]:
+                    if at := locate(part, q):
+                        evidence.append(Evidence(c.doc.name, at[0] + c.start - 1, at[1] + c.start - 1, q))
+                    elif n := nearest(part, q, 1, len(part.lines)):
+                        evidence.append(
+                            Evidence(c.doc.name, n + c.start - 1, n + c.start - 1, part.lines[n - 1].strip())
+                        )
+                if len(evidence) > 1:
+                    out.append(Finding(evidence, {"reader"}, x["explanation"]))
+                elif len(x["sentences"]) > 1:
+                    lost.append(x)
+            return out
+
+        found = self._map(one, [c for d in docs for c in chunk(d)], "reading", res)
+        if lost:
+            self.log(f"{len(lost)} suspicions left out, because what they quote is not in the documents")
+        return [f for some in found for f in some]
+
+    def _small_limited(self, docs: list[Doc]) -> None:
+        """Find out before anything is paid for. Models on this computer cost nothing."""
+        size = small_size(docs)
+        self._agreed(size.sent)
+        if size.calls > SMALL_CALLS and not self.llm.gives_odds and self.llm.max_calls is None:
+            raise TooLarge(
+                f"this needs {size.calls:,} small calls or more (limit {SMALL_CALLS}). See the size with --dry-run, "
+                "then accept it with a limit of your own (--max-calls), or check a smaller folder"
+            )
+
+    def cross_examined(self, findings: list[Finding], res: Result) -> list[Finding]:
+        """Those whose statements still conflict when the model sees nothing else, and is not told what is suspected."""
+
+        def one(f: Finding) -> tuple[Finding, bool]:
+            return f, holds(self.llm, [self._passage(e) for e in f.evidence])
+
+        return [f for f, ok in self._map(one, findings, "comparison", res, False, res.unjudged) if ok]
+
+    def _passage(self, e: Evidence) -> str:
+        """The whole sentence, as a part of one can mean something else. A line can hold a whole paragraph."""
+        doc = self.by_name[e.doc]
+        if doc.name not in self.sentences:
+            self.sentences[doc.name] = sentences(doc)
+        said = doc.plain(e.quote)
+        near = [s.text for s in self.sentences[doc.name] if s.line <= e.end and s.end >= e.line]
+        return next((s for s in near if said and said in doc.plain(s)), e.quote)
+
+    def _said(self, e: Evidence) -> set:
+        """What `merge` compares: a line can hold a whole paragraph, with two different contradictions."""
+        return {(e.doc, self._passage(e))}
+
+    def compared(self, docs: list[Doc], res: Result) -> list[Finding]:
+        """Suspicions about statements that code put next to each other."""
+
+        def run(fn, items):
+            return self._map(fn, items, "comparison", res, required=False)
+
+        return [
+            Finding([Evidence(x.doc, x.line, x.end, x.text) for x in (s.a, s.b)], {"reader"}, s.why)
+            for s in suspicious(self.llm, docs, run)
+        ]
 
     def _evidence(self, e: dict, res: Result) -> Evidence | None:
         """Only text that is really in the document may be shown as a quote."""
@@ -626,6 +726,23 @@ class Checker:
         return [f for f in judged if id(f) not in gone]
 
 
+class Size(NamedTuple):
+    parts: int
+    pairs: int
+    calls: int
+    sent: int  # characters, with the instructions, which are repeated in every call
+
+
+def small_size(docs: list[Doc]) -> Size:
+    """What a check with a small model takes at least, before it asks again about what it found."""
+    said = statements(docs)
+    found = pairs(said)
+    parts, groups = [c for d in docs for c in chunk(d)], math.ceil(len(found) / TOGETHER)
+    sent = sum(map(chars, parts)) + sum(width(said[n].text) for p in found for n in p)
+    sent += len(parts) * len(P.PLAIN + P.PLAIN_ASK) + groups * len(P.PAIRS)
+    return Size(len(parts), len(found), len(parts) + groups, sent)
+
+
 def chars(c: Chunk) -> int:
     return sum(map(width, c.doc.lines[c.start - 1 : c.end]))
 
@@ -689,28 +806,27 @@ def build(data: dict, ids: set[str]) -> tuple[Theory | None, list[str]]:
     return theory, problems + [f"claim {r.claim}: {msg}" for r, msg in theory.errors]
 
 
-def _spots(f: Finding) -> set[tuple[str, int]]:
-    return {(e.doc, n) for e in f.evidence for n in range(e.line, e.end + 1)}
+def _lines(e: Evidence) -> set:
+    return {(e.doc, n) for n in range(e.line, e.end + 1)}
 
 
-def _same_place(f: Finding, g: Finding) -> bool:
+def _same_place(f: Finding, g: Finding, spots) -> bool:
     """One shared line is not enough: a sentence can be part of two different problems."""
-    a, b = _spots(f), _spots(g)
-    shared = {(e.doc, e.line) for e in f.evidence if any((e.doc, n) in b for n in range(e.line, e.end + 1))}
-    return a == b or len(shared) >= 2
+    a, b = (set().union(*map(spots, x.evidence)) for x in (f, g))
+    return a == b or len({min(spots(e)) for e in f.evidence if spots(e) & b}) >= 2
 
 
-def merge(findings: list[Finding]) -> list[Finding]:
+def merge(findings: list[Finding], spots=_lines) -> list[Finding]:
     """Combine suspicions about the same places. Every reason is kept for the judge."""
     out: list[Finding] = []
     for f in sorted(findings, key=lambda f: ("solver" not in f.sources, not f.proved, len(f.evidence))):
         for g in out:
-            if _same_place(f, g):
+            if _same_place(f, g, spots):
                 g.sources |= f.sources
                 if f.reason not in g.reason:
                     g.reason += f"\nAlso: {f.reason}"
                 for e in f.evidence:
-                    if not any(e.doc == x.doc and e.line <= x.end and x.line <= e.end for x in g.evidence):
+                    if not any(spots(e) & spots(x) for x in g.evidence):
                         g.evidence.append(replace(e, proved=False))  # not in g's proof
                 break
         else:

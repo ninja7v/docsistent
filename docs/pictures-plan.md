@@ -39,7 +39,7 @@ Describing pictures is only a means.
 | `pictures.py` | filter, read, place in the document, look again | |
 | `LLM.ask(..., images=)` | sends pictures | add a provider to `SEES` and send them in its call; `MODELS` tells which models can read images |
 
-It is off by default (`--images`), as it costs money. `--dry-run` shows how many pictures would be sent.
+It is on by default with Claude since January 2027, for up to 50 pictures (`--no-images` switches it off). `--dry-run` shows how many pictures would be sent.
 
 ## Phases
 

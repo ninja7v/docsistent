@@ -6,6 +6,7 @@ import json
 import struct
 import zipfile
 import zlib
+from dataclasses import replace
 
 import pytest
 from test_office import docx, p, picture
@@ -237,6 +238,20 @@ def test_too_many_pictures_are_refused(check, monkeypatch):
     monkeypatch.setattr(X, "distinct", lambda found: found * 3)
     with pytest.raises(TooLarge, match="--max-images 3"):
         check(Eyes(), max_images=2)
+
+
+def test_without_asking_some_are_left_out_instead(check, monkeypatch):
+    find = X.find
+
+    def two(docs, most):
+        found, able = find(docs, most)
+        return [*found, replace(found[0], data=found[0].data + b"other")], able
+
+    monkeypatch.setattr(X, "find", two)
+    eyes = Eyes()
+    res = check(eyes, max_images=1, all_images=False)
+    assert sum(x[0] == P.PICTURE for x in eyes.asked) == 1 and len(res.pictures) == 1
+    assert ["over the limit of 1" in x[2] for x in res.images] == [True] and not res.warnings
 
 
 def test_a_page_with_sideways_text_is_taken_whole():

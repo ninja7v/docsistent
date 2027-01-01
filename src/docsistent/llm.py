@@ -85,6 +85,9 @@ MODELS = {
     "glm-5.3-flash": Model(1_000_000, images=True),
     "glm-5.3-flashx": Model(1_000_000, images=True),
 }
+# With fewer parameters a model is asked short questions, see pairs.py. Measured are only Gemma 4 E2B (4.6 billion),
+# which finds more that way, and Claude Haiku 5.5, which finds less. So where this changes is a guess.
+SMALL = 15_000_000_000
 OLLAMA_CHARS = 40_000  # what a small model can read on an ordinary computer
 ANTIGRAVITY_CHARS = 150_000  # below agents.ANTIGRAVITY_BYTES, with room for the instructions and for accents
 CHARS_PER_TOKEN = 1.5  # English has 2.5 to 4, but tables and code have fewer, and the answer needs room too
@@ -148,6 +151,7 @@ def arr(items: dict) -> dict:
 
 
 STR, INT, BOOL = {"type": "string"}, {"type": "integer"}, {"type": "boolean"}
+ODDS = obj(odds={"type": "number"})
 
 
 def fits(data, schema: dict) -> bool:
@@ -162,7 +166,7 @@ def fits(data, schema: dict) -> bool:
         return isinstance(data, list) and all(fits(x, schema["items"]) for x in data)
     if kind == "integer":
         return isinstance(data, int) and not isinstance(data, bool)
-    return isinstance(data, {"string": str, "boolean": bool}[kind])
+    return isinstance(data, {"string": str, "boolean": bool, "number": float}[kind])
 
 
 def parse(answer: str | dict, schema: dict) -> dict:
@@ -300,6 +304,14 @@ class LLM:
             tmp.replace(file)
         return data
 
+    @property
+    def gives_odds(self) -> bool:
+        return self.backend == "ollama"
+
+    def odds(self, system: str, prompt: str) -> float:
+        """How much likelier yes is than no. Much faster than an answer in words, but only some servers can tell."""
+        return self.ask(system, prompt, ODDS, "low", "screen")["odds"]
+
     def _other(self, system, prompt, schema, effort, stage, model) -> dict:
         source = agents.AGENTS.get(self.backend) or chat.PROVIDERS[self.backend]
         if not source.enforces_schema:
@@ -309,7 +321,9 @@ class LLM:
             )
         if self.backend in agents.AGENTS:
             return parse(agents.call(self.backend, self._exe, model, system, prompt, schema, effort), schema)
-        text, usage = chat.call(self.backend, self.base_url, model, system, prompt, schema)
+        if schema is ODDS:
+            return {"odds": chat.odds(self.base_url, model, system, prompt)}
+        text, usage = chat.call(self.backend, self.base_url, model, system, prompt, schema, effort)
         with self._lock:
             self.tokens[0] += usage.get("prompt_tokens") or 0
             self.tokens[1] += usage.get("completion_tokens") or 0

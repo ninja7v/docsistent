@@ -207,11 +207,11 @@ def _normalise(text: str) -> str:
     return re.sub(r"\s+", " ", squeeze(text)).strip().lower()
 
 
-def nearest(doc: Doc, quote: str, hint: int) -> int | None:
+def nearest(doc: Doc, quote: str, hint: int, reach: int = NUMBER_EVERY * 2) -> int | None:
     """The line around `hint` that a misquoted text most likely means. None if nothing there resembles it."""
     want = doc.plain(quote)
     best, score = None, 0.6
-    for n in range(max(1, hint - NUMBER_EVERY * 2), min(len(doc.lines), hint + NUMBER_EVERY * 2) + 1):
+    for n in range(max(1, hint - reach), min(len(doc.lines), hint + reach) + 1):
         line = doc.plain(doc.lines[n - 1])
         if line and want:
             match = difflib.SequenceMatcher(None, want, line, autojunk=False)

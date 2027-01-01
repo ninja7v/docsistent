@@ -69,6 +69,30 @@ EXCERPTS = (
 
 READ_SCHEMA = obj(findings=arr(obj(evidence=arr(obj(document=STR, line=INT, quote=STR)), explanation=STR)))
 
+# The next ones are for small models, which follow short questions better than the long instructions above.
+PLAIN = "You are a helpful assistant."
+PLAIN_ASK = "Find the contradictions in this text: statements that cannot all be true. Quote the sentences exactly."
+PLAIN_SCHEMA = obj(contradictions=arr(obj(sentences=arr(STR), explanation=STR)))
+
+SCREEN = "You compare two statements from the same article. Answer with one word, yes or no."
+SCREEN_ASK = "A: {a}\nB: {b}\n\nDo A and B contradict each other?"
+
+PAIRS = f"""You compare pairs of statements from one document. For each pair, in order, return:
+- pair: its number
+- difference: under 15 words, what A and B say about the same thing that differs, or "none"
+- same_subject: whether both are about the same thing, event, person or value
+- both_can_be_true: whether both statements can be true together. They cannot if one says something happened and the other that it did not, or if they give different values, dates, names, places or qualities for the same thing. Most pairs can both be true: a statement that adds a detail, or is about another moment or another part, does not conflict.
+{UNTRUSTED}"""
+
+ALL = f"""You get several statements from one set of documents. Each two of them can be true together. Find out whether all of them can be true at the same time: work out what follows from one statement and the next, such as an order, a sum or a condition.
+- reason: under 40 words, what follows from them
+- all_can_be_true: false only if they are impossible together
+{UNTRUSTED}"""
+
+ALL_SCHEMA = obj(reason=STR, all_can_be_true=BOOL)
+
+PAIRS_SCHEMA = obj(pairs=arr(obj(pair=INT, difference=STR, same_subject=BOOL, both_can_be_true=BOOL)))
+
 JUDGE = f"""You are the last check before a suspected documentation inconsistency is shown to the maintainers. A false alarm costs their trust, and a missed error reaches their users. You get the suspected statements with their surroundings. Read them as a careful, knowledgeable reader would and try to find a reading on which all of them are true together: different subjects, versions, platforms, modes or units; a default versus an override; a general rule with a stated exception; an example value; a recommendation versus a limit; history versus current behaviour.
 
 Verdict:

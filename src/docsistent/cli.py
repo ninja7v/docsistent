@@ -21,6 +21,7 @@ from .llm import (
     LLM,
     SECOND_READER,
     SEES,
+    SMALL,
     LLMError,
     Unavailable,
     chosen,
@@ -28,7 +29,7 @@ from .llm import (
     reads_images,
 )
 from .load import LoadError, load
-from .pipeline import BILLED_CHARS, READ_CHARS, Checker, Result, TooLarge, chars
+from .pipeline import BILLED_CHARS, READ_CHARS, SMALL_CALLS, Checker, Result, TooLarge, chars, small_size
 from .report import FORMATS, is_report
 from .safe import clean
 
@@ -151,18 +152,26 @@ def parser() -> argparse.ArgumentParser:
         f"{BILLED_CHARS:,} characters are refused",
     )
     p.add_argument(
+        "--small-model",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="ask many short questions instead of a few long ones: read in short parts, compare similar statements "
+        "two by two, and ask again about every suspicion (default: with the smaller models in Ollama)",
+    )
+    p.add_argument(
         "--images",
         action=argparse.BooleanOptionalAction,
-        default=False,
-        help="also read the pictures and compare them with the text; "
-        "costs one small call each, and only works with Claude so far",
+        default=None,
+        help="also read the pictures and compare them with the text, for one small call each "
+        "(default: with Claude, as it only works there so far)",
     )
     p.add_argument(
         "--max-images",
         type=int,
         default=50,
         metavar="N",
-        help="refuse to start if there are more different pictures to read than this (default 50); "
+        help="read at most this many different pictures (default 50); with --images, refuse to start if there are "
+        "more; "
         "also limits how many are downloaded for web pages, to 20 times as many",
     )
     p.add_argument(
@@ -257,12 +266,12 @@ def main(argv: list[str] | None = None) -> int:
 def _reading(a: argparse.Namespace) -> tuple[int, tuple[str | None, ...]]:
     """How much is read at once, and by which models."""
     usual = a.backend in ("auto", "api", "cli") and a.model in (None, DEFAULT_MODEL)
-    second = a.second_reader or (SECOND_READER if usual else "none")
+    second = a.second_reader or (SECOND_READER if usual and not _small(a) else "none")
     if second == (a.model or (DEFAULT_MODEL if usual else None)):  # it would give the same answer twice
         second = "none"
     if not re.fullmatch(r"\w[\w./:@\-\[\]]*", second):  # it is passed to other programs, and can come from a repository
         raise LLMError(f"unexpected characters in the model name {second!r}")
-    readers = (None,) if second == "none" else (None, second)
+    readers = (None,) if second == "none" or _small(a) else (None, second)
     size = a.batch_chars or min(reading_size(a.backend, m or a.model) or READ_CHARS for m in readers)
     return max(2000, size), readers
 
@@ -278,6 +287,19 @@ def _no_images(a: argparse.Namespace) -> str:
     return f"--images does not work with --backend {chosen(a.backend)} yet, only with Claude (api and cli){but}"
 
 
+def _small(a: argparse.Namespace) -> bool:
+    """Whether to ask many short questions. Unless the user decides, only for small models on their own computer."""
+    if a.small_model is not None:
+        return a.small_model
+    if chosen(a.backend) != "ollama" or not a.model or a.model.endswith("cloud"):
+        return False
+    return (chat.parameters(a.base_url, a.model) or 0) < SMALL
+
+
+def _images(a: argparse.Namespace) -> bool:
+    return not _no_images(a) if a.images is None else a.images
+
+
 def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
     out = [f"{len(d.text):>12,}  {d.name}" for d in docs]
     out.append(f"{sum(len(d.text) for d in docs):>12,}  characters in {len(docs)} documents")
@@ -287,21 +309,32 @@ def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
     size, readers = _reading(a)
     checker = Checker(None, batch_chars=size, compare=a.compare, log=log)
     docs = checker.prepared(docs)
-    batches = checker.batches(docs)
-    times = passes * len(readers)
-    calls, sent = len(batches) * times, sum(chars(c) for b in batches for c in b) * times
-    out += ["", f"Reading: {calls} large call{'s' * (calls != 1)}, {sent:,} characters in total."]
+    small, calls, batches = small_size(docs) if _small(a) else None, 0, []
+    if small:
+        sent = small.sent
+        out += [
+            "",
+            f"For a small model: {small.parts:,} short readings and {small.pairs:,} pairs of statements to compare, "
+            f"{small.calls:,} small calls or more, {sent:,} characters in total.",
+        ]
+        if small.calls > SMALL_CALLS and a.max_calls is None and chosen(a.backend) != "ollama":
+            out.append(f"That is over the limit of {SMALL_CALLS}, so the check needs a limit of your own: --max-calls.")
+    else:
+        batches = checker.batches(docs)
+        times = passes * len(readers)
+        calls, sent = len(batches) * times, sum(chars(c) for b in batches for c in b) * times
+        out += ["", f"Reading: {calls} large call{'s' * (calls != 1)}, {sent:,} characters in total."]
     if any(c.excerpt for b in batches for c in b):
         out.append("Every document is read once, together with the most similar excerpts from all the others.")
     if len(readers) > 1 and len(batches) > 1:
         out.append("Two models read everything; --second-reader none leaves one out, which costs less but finds less.")
     pictured = 0
-    if a.images:
-        found, able = pictures.find(docs, a.max_images)
+    found, able = pictures.find(docs, a.max_images) if _images(a) else ([], [])
+    if found or a.images:
         send = pictures.distinct(found)
-        pictured = len(send)
+        pictured = len(send) if a.images else min(len(send), a.max_images)
         out.append(
-            f"Pictures: {len(send)} small calls. {len(found)} found in {len(able)} documents, "
+            f"Pictures: {pictured} small calls. {len(found)} found in {len(able)} documents, "
             f"{sum(bool(p.why_not) and not p.statements for p in found)} of them left out."
         )
         web = {d.name for d in docs if d.url}
@@ -309,7 +342,9 @@ def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
             out.append("To count them, the pictures of the web pages were downloaded.")
         if why := _no_images(a):
             out.append(why)
-        if len(send) > a.max_images:
+        if len(send) > pictured:
+            out.append(f"{len(send) - pictured} more are over the limit. To read all: --max-images {len(send)}.")
+        elif len(send) > a.max_images:
             out.append(f"That is over the limit of {a.max_images}. Accept it with --max-images {len(send)}.")
     if calls > a.max_batches:
         out.append(
@@ -321,7 +356,8 @@ def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
         out.append(f"This is billed to the owner of {key}, so it needs --accept-cost. Ask, if that is not you.")
     limits = "--max-calls or --max-cost" if chosen(a.backend, a.max_cost) == "cli" else "--max-calls"
     out.append(
-        "Judging and proving add smaller calls for every suspicion"
+        ("Asking again, judging and proving add small" if small else "Judging and proving add smaller")
+        + " calls for every suspicion"
         + (
             f". Deep mode adds {sum(len(chunk(d)) for d in docs):,} to extract the claims, and then more to group and "
             "translate them, which depends on how many there are."
@@ -448,6 +484,16 @@ def _run(a: argparse.Namespace) -> int:
             cache = _cache(a)
             if cache and not a.cache_dir and OLD_CACHE.is_dir():
                 log(f"the answers in {OLD_CACHE} are not used; if they are your own, add --cache-dir {OLD_CACHE}")
+            unused = {
+                "--passes": a.passes > 1,
+                "--second-reader": a.second_reader not in (None, "none"),
+                "--compare": a.compare != "auto",
+                "--batch-chars": a.batch_chars,
+            }
+            if _small(a) and any(unused.values()):
+                log(f"{', '.join(k for k, v in unused.items() if v)} not used: small models read in short parts")
+            if _small(a) and a.small_model is None:
+                log(f"{a.model} is taken for a small model, so it is asked short questions (--no-small-model)")
             llm = LLM(a.backend, a.model, cache, a.base_url, a.max_calls, a.max_cost)
             res = Checker(
                 llm,
@@ -459,8 +505,10 @@ def _run(a: argparse.Namespace) -> int:
                 size,
                 readers,
                 a.compare,
-                max(1, a.max_images) * a.images,
+                max(1, a.max_images) * _images(a),
                 "" if a.accept_cost else chat.billed(llm.backend),
+                _small(a),
+                bool(a.images),
             ).run(docs)
             res.stats |= {
                 "calls": llm.calls,

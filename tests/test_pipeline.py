@@ -19,6 +19,8 @@ DOCS = [
 class Fake:
     """Answers by prompt type; `fail` names prompts that raise."""
 
+    gives_odds = False
+
     def __init__(self, second="timeout == 60", verdict="contradiction", fail=(), prove=True):
         self.second, self.verdict, self.fail, self.prove, self.seen = second, verdict, fail, prove, []
         self.models = []

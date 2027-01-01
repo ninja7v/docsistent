@@ -373,3 +373,18 @@ def test_a_dry_run_tells_that_it_downloads_pictures(monkeypatch, capsys):
         monkeypatch.setattr(cli, "load", lambda *a, page=page: [page])
         assert cli.main(["https://docs.example.com/x.html", "--images", "--dry-run"]) == 0
         assert ("were downloaded" in capsys.readouterr().out) is told
+
+
+def test_the_size_of_a_local_model_decides_how_it_is_asked(run, monkeypatch):
+    sizes = {"tiny": 4_600_000_000, "large": 70_000_000_000}
+    monkeypatch.setattr("docsistent.chat.parameters", lambda url, model: sizes.get(model))
+
+    def small(*args):
+        return "For a small model" in run(Fake(), "--dry-run", *args)[1]
+
+    def ollama(model, *args):
+        return small("--backend", "ollama", "--model", model, *args)
+
+    assert ollama("tiny") and ollama("unknown") and not ollama("large") and not ollama("large:cloud")
+    assert ollama("large", "--small-model") and not ollama("tiny", "--no-small-model")
+    assert not small() and not small("--model", "claude-haiku-5-5")

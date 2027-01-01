@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import os
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from functools import lru_cache
 
-from .errors import LLMError, Unavailable, failure
+from .errors import LLMError, NoOdds, Unavailable, failure
 from .safe import open_without_redirects
 
 WAIT = 5  # seconds before the first new attempt when a server is busy
 TIMEOUT = 1800
 ANSWER_TOKENS = 8192  # room for thinking and the answer in a local model
+LONGEST_ANSWER = ANSWER_TOKENS  # to simple questions: small models can repeat themselves for ever
 
 
 @dataclass(frozen=True)
@@ -46,7 +49,7 @@ PROVIDERS = {
     "xai": Provider("https://api.x.ai/v1", "XAI_API_KEY"),
     "mistral": Provider("https://api.mistral.ai/v1", "MISTRAL_API_KEY"),
     "openrouter": Provider("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
-    "ollama": Provider("http://localhost:11434/v1", needs_key=False),
+    "ollama": Provider("http://127.0.0.1:11434/v1", needs_key=False),  # localhost costs 2 s per call on Windows
     "openai-compatible": Provider("", "DOCSISTENT_API_KEY", needs_key=False),
 }
 
@@ -70,10 +73,12 @@ def check(name: str, model: str | None, base_url: str | None) -> None:
         raise LLMError(f"--backend {name} needs --model")
 
 
-def call(name: str, base_url: str | None, model: str, system: str, prompt: str, schema: dict) -> tuple[str, dict]:
+def call(
+    name: str, base_url: str | None, model: str, system: str, prompt: str, schema: dict, effort: str = "medium"
+) -> tuple[str, dict]:
     """The answer text and the token usage."""
     if name == "ollama":
-        return _ollama(base_url, model, system, prompt, schema)
+        return _ollama(base_url, model, system, prompt, schema, effort)
     p = PROVIDERS[name]
     fmt = {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": schema}}
     body = {
@@ -105,22 +110,23 @@ def call(name: str, base_url: str | None, model: str, system: str, prompt: str, 
     return text, usage
 
 
-def _ollama(base_url: str | None, model: str, system: str, prompt: str, schema: dict) -> tuple[str, dict]:
+def _ollama(base_url: str | None, model: str, system: str, prompt: str, schema: dict, effort: str) -> tuple[str, dict]:
     """Ollama's own format: its OpenAI format has no context size, and the usual one is only 4096 on small cards."""
     room = ANSWER_TOKENS
     while room < (len(system) + len(prompt)) / 2 + ANSWER_TOKENS:  # in few steps: a new size loads the model again
         room *= 2
+    left = int(room - (len(system) + len(prompt)) / 2)
     body = {
         "model": model,
         "stream": False,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
         "format": schema,
         "truncate": False,  # an error is better than text that is left out without a word
-        "options": {"num_ctx": room},
+        "options": {"num_ctx": room, "num_predict": min(left, LONGEST_ANSWER) if effort == "low" else left},
     }
-    url = (base_url or PROVIDERS["ollama"].url).rstrip("/").removesuffix("/v1") + "/api/chat"
-    headers = {"Content-Type": "application/json", "User-Agent": "docsistent"}
-    data = _post("ollama", urllib.request.Request(url, json.dumps(body).encode(), headers))
+    if effort == "low":
+        body["think"] = False  # local models take minutes to think about simple questions
+    data = _ask_ollama(base_url, body)
     try:
         text, stop = data["message"].get("content") or "", data.get("done_reason")
     except (KeyError, TypeError, AttributeError) as e:
@@ -128,6 +134,52 @@ def _ollama(base_url: str | None, model: str, system: str, prompt: str, schema: 
     if stop not in ("stop", None):
         raise LLMError(f"ollama gave no usable answer (finish reason: {stop})")
     return text, {"prompt_tokens": data.get("prompt_eval_count"), "completion_tokens": data.get("eval_count")}
+
+
+@lru_cache
+def parameters(base_url: str | None, model: str) -> int | None:
+    """The size of a model in Ollama. None if that is not known, or Ollama does not run."""
+    url = (base_url or PROVIDERS["ollama"].url).rstrip("/").removesuffix("/v1") + "/api/show"
+    headers = {"Content-Type": "application/json", "User-Agent": "docsistent"}
+    req = urllib.request.Request(url, json.dumps({"model": model}).encode(), headers)
+    try:
+        with open_without_redirects(req, timeout=10) as r:
+            return int(json.loads(r.read())["model_info"]["general.parameter_count"])
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
+        return None
+
+
+def _ask_ollama(base_url: str | None, body: dict) -> dict:
+    url = (base_url or PROVIDERS["ollama"].url).rstrip("/").removesuffix("/v1") + "/api/chat"
+    headers = {"Content-Type": "application/json", "User-Agent": "docsistent"}
+    return _post("ollama", urllib.request.Request(url, json.dumps(body).encode(), headers))
+
+
+def odds(base_url: str | None, model: str, system: str, prompt: str) -> float:
+    """How much likelier the model answers yes than no, as a logarithm. Takes one token instead of a whole answer."""
+    body = {
+        "model": model,
+        "stream": False,
+        "think": False,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+        "logprobs": True,
+        "top_logprobs": 10,
+        "truncate": False,
+        "options": {"num_ctx": 2 * ANSWER_TOKENS, "temperature": 0, "num_predict": 1},
+    }
+    data = _ask_ollama(base_url, body)
+    try:
+        first = data["logprobs"][0]["top_logprobs"]
+        said = {"yes": 0.0, "no": 0.0}
+        for x in first:
+            word = x["token"].strip().lower()
+            if word in said:
+                said[word] += math.exp(x["logprob"])
+    except (KeyError, IndexError, TypeError) as e:
+        raise NoOdds("ollama sent no probabilities: update Ollama") from e
+    if not any(said.values()):
+        raise NoOdds("the model answered neither yes nor no")
+    return math.log((said["yes"] + 1e-6) / (said["no"] + 1e-6))
 
 
 def _post(name: str, req: urllib.request.Request) -> dict:

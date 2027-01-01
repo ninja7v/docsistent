@@ -58,3 +58,59 @@ This costs money. Start with `articles`, which is the smaller one, and a limit.
 `MODELS` in `src/docsistent/llm.py` says how much each model can read and whether it reads images.
 Before each release, run `python bench/models.py`. It is free and shows what differs from the public list of OpenRouter.
 That list is a hint: check the documentation of the provider, then change the table and the date above it.
+
+## What each part adds
+
+`bench/parts.py` lets one model check the same articles alone and with each part of docsistent, and counts a contradiction
+only if one finding cites both of its halves. Its `dev` articles were used to choose the design of `--small-model`, with
+Gemma only. These are the 63 `test` articles, 23 with a known contradiction, in January 2027:
+
+| | Haiku 5.5: found | in 40 others | Gemma 4 E2B: found | in 40 others |
+|---|---|---|---|---|
+| The model alone | 17 | 47 findings in 25 articles | 11 | 106 in 32 |
+| docsistent, usual way | 18 | 32 in 25 | 6 | 19 in 17 |
+| only what the solver supports | 14 | 7 in 6 | not measured | not measured |
+| `--small-model` | 16 | 32 in 18 | 12 | 18 in 10 |
+| only what the solver supports | 16 | 7 in 5 | 4 | 0 |
+
+- The others have no *known* contradiction. Some of what was found there looks real, such as "all films from before 1950
+  are lost" and "several survived". Nobody has checked these one by one.
+- Gemma was run twice on `test`. The second run, shown here, followed a review that fixed mistakes in the program; nothing
+  was adjusted to these articles. The first gave 12 found and 17 findings in 9 articles, and 3 supported by the solver.
+
+Articles are not software documentation. With the planted errors of `bench/bench.py httpx` (9 errors):
+
+| | Usual way | `--small-model` |
+|---|---|---|
+| Haiku 5.5 | 7, 8 and 9 in three runs, 16 to 20 calls | 3, 345 calls |
+| Gemma 4 E2B | 0 | 2, 1,188 calls |
+
+So `--small-model` is only for models that fail at long texts.
+
+`bench/combined.py` has generated rules, where several are impossible together, and twins where they are not. They are
+made for a solver, so they show what it can add, not how often real documents need it. Right answers:
+
+| | Gemma 4 E2B, 2 to 6 statements | Haiku 5.5, 2 to 6 | Haiku 5.5, 12 and 24 |
+|---|---|---|---|
+| The model alone | 60 of 72 | 18 of 18 | 35 of 36 |
+| It translates with docsistent's prompt, Z3 decides | 22 of 72 | 16 of 18 | 31 of 36 |
+| It fills in simple forms, code translates, Z3 decides | 66 of 72 | 18 of 18 | not measured |
+
+So the solver is no better than these models at noticing such contradictions: a translation can go wrong as well. What it
+adds is a second, independent check of what was found. The forms (`bench/forms.py`) are not part of docsistent: with Gemma
+they confirmed nothing in real articles, and searching with them only brought false suspicions.
+
+## Why these defaults
+
+Reading more often or thinking longer was tried with Haiku 5.5 on 43 `dev` articles of `bench/parts.py`, 23 of them with a
+known contradiction. Counted are the suspicions after reading, before the judge, in January 2027:
+
+| | Contradictions suspected | Suspicions in the 20 others |
+|---|---|---|
+| One pass, the default | 21 of 23 | 22 |
+| `--passes 2` | 22 | 27 |
+| `--passes 3` | 22 | 29 |
+| One pass with more thinking | 22 | 22 |
+
+With the planted errors, two passes found 8 and 8 of 9 in httpx (one pass: 7, 8 and 9) and 8 and 9 of 10 in Redis (one
+pass: 8). Differences this small can be chance, so the cheaper setting stays the default.

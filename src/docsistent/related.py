@@ -31,13 +31,13 @@ def terms(text: str) -> set[str]:
     out = set()
     for word in WORD.findall(text):
         parts = [x.lower() for x in PART.findall(word)]
-        out.update(_stem(x) for x in parts if len(x) > 2 or not x.isascii())
+        out.update(stem(x) for x in parts if len(x) > 2 or not x.isascii())
         if len(parts) > 1:
             out.add("_".join(parts))
     return out
 
 
-def _stem(word: str) -> str:
+def stem(word: str) -> str:
     """Roughly, so that connection and connections, or expire and expires, are the same."""
     return re.sub(r"(ies|ing|ed|es|s|e|y)$", "", word) if word.isascii() and len(word) > 4 else word
 

@@ -7,6 +7,10 @@ class LLMError(Exception):
     pass
 
 
+class NoOdds(LLMError):
+    """The server or model does not tell how likely its answers are."""
+
+
 class Unavailable(LLMError):
     """Out of quota, not logged in: every further call would fail too."""
 

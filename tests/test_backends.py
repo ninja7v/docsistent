@@ -368,6 +368,38 @@ def test_ollama_gets_enough_room_for_the_text(server):
         llm.ask("s", "another", SCHEMA)
 
 
+def test_ollama_does_not_think_about_simple_questions(server):
+    server["replies"] = [(200, {"message": {"content": TEXT}, "done_reason": "stop"})]
+    llm = LLM("ollama", "m", None, server["url"])
+    llm.ask("s", "p", SCHEMA, "low")
+    llm.ask("s", "p", SCHEMA, "medium")
+    (_, _, low), (_, _, medium) = server["requests"]
+    assert low["think"] is False and "think" not in medium
+
+
+def test_ollama_tells_how_likely_yes_is(server, tmp_path):
+    def said(*words):
+        return 200, {"logprobs": [{"top_logprobs": [{"token": w, "logprob": p} for w, p in words]}]}
+
+    llm = LLM("ollama", "m", tmp_path, server["url"])
+    server["replies"] = [said((" Yes", -0.1), ("No", -3.0), ("Maybe", -4.0))]
+    assert llm.odds("s", "p") == pytest.approx(2.9, abs=0.01)
+    assert llm.odds("s", "p") == pytest.approx(2.9, abs=0.01) and llm.cached == 1
+    assert server["requests"][0][2]["options"]["num_predict"] == 1
+    server["replies"] = [said(("No", 0.0))]
+    assert llm.odds("s", "q") < -10
+    server["replies"] = [(200, {"message": {"content": "Yes"}})]
+    with pytest.raises(LLMError, match="update Ollama"):
+        llm.odds("s", "r")
+
+
+def test_ollama_tells_the_size_of_a_model(server):
+    server["replies"] = [(200, {"model_info": {"general.parameter_count": 4_647_450_147}}), (404, {"error": "no"})]
+    assert chat.parameters(server["url"], "m") == 4_647_450_147
+    assert server["requests"][0][0] == "/api/show" and server["requests"][0][2] == {"model": "m"}
+    assert chat.parameters(server["url"], "other") is None
+
+
 def test_chat_setup_errors(monkeypatch):
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     with pytest.raises(LLMError, match="DEEPSEEK_API_KEY"):
