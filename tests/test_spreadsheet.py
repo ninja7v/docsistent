@@ -240,3 +240,71 @@ def test_found_in_folders_and_on_the_web(tmp_path):
     assert [d.name for d in load([str(tmp_path)])] == ["a.xlsx"]
     kind = format_of_response("application/vnd.ms-excel.sheet.macroenabled.12", "download")
     assert kind is format_of("b.xlsm") is format_of_response("application/octet-stream", "b.XLSX")
+
+
+def table(text, name="a.csv"):
+    return read(text if isinstance(text, bytes) else text.encode(), name)
+
+
+def test_tables_as_text_keep_their_lines():
+    doc = table('Setting,Value,Note\nTimeout,30,"two\nlines, ""quoted"""\n\n\nSize,5\n')
+    assert doc.lines == ["| Setting | Value | Note |", '| Timeout | 30 | two lines, "quoted" |', "", "| Size | 5 |"]
+    assert place(doc, "Timeout | 30") == "a.csv:2" and place(doc, "Size | 5") == "a.csv:6"
+    assert excerpt(doc, 4, 4, "5")[-2].startswith("> 6 |")
+
+
+@pytest.mark.parametrize(
+    "text, row",
+    [
+        ("Name;Price\nA;1,5\nB;2,5", "| A | 1,5 |"),
+        ("1,5;2,5\n3,5;4,5", "| 3,5 | 4,5 |"),
+        ("Title\n\nName,Price\nA,5\nB,6", "| A | 5 |"),
+        ("Name\tPrice\nA, or a\t5", "| A, or a | 5 |"),
+        ("Name|Price\nA|5", "| A | 5 |"),
+        ("sep=;\nA,a;5", "| A,a | 5 |"),
+        ("sep=\t\nA;a\t5", "| A;a | 5 |"),
+        ("A,,5\nB,,6", "| A | 5 |"),
+        ("A,x,5\nB,,6", "| B |  | 6 |"),
+        ("Just one column\nof text", "of text"),
+        ('Name, Note\nA, "one, two"', "| A | one, two |"),
+        ("sep= \nA 5", "| A | 5 |"),
+        ('Name,Note\nA,"' + "one; two\n" * 300 + '"\nB,5', "| B | 5 |"),
+        ("\ufeffA,5", "| A | 5 |"),
+        ("A,caf\u00e9".encode("cp1252"), "| A | caf\u00e9 |"),
+        ("A\tcaf\u00e9\nB\t5".encode("utf-16"), "| A | caf\u00e9 |"),
+        (f"A,{'x' * 200_000}", f"| A | {'x' * 200_000} |"),
+    ],
+)
+def test_what_separates_the_cells(text, row):
+    assert row in table(text).lines
+
+
+def test_a_quote_that_never_closes_does_not_swallow_the_rest():
+    doc = table('Pipe\tSize\n"half inch\t5\nB\t6\n', "a.tsv")
+    assert doc.lines == ["| Pipe | Size |", '| "half inch | 5 |', "| B | 6 |"]
+
+
+@pytest.mark.parametrize("body", [b"", b"\n\n", b",,\n,,", b"a\0b"])
+def test_tables_without_text(body):
+    with pytest.raises(ValueError):
+        format_of("a.csv").read(body)
+
+
+def test_large_tables_in_folders_are_data(tmp_path):
+    (tmp_path / "small.csv").write_text("Limit,5\n")
+    (tmp_path / "small.pdf").write_bytes(b"no PDF")
+    (tmp_path / "large.tsv").write_text("Limit\t5\n" * 30_000)
+    said, warnings = [], []
+    assert [d.name for d in load([str(tmp_path)], log=said.append, warnings=warnings)] == ["small.csv"]
+    assert "large.tsv left out" in " ".join(said)
+    assert "small.pdf" in " ".join(warnings)  # a table is not its source, so it was tried
+    assert load([str(tmp_path / "large.tsv")])
+
+
+def test_tables_from_the_web():
+    kind = format_of("a.csv")
+    assert kind is format_of_response("text/csv", "/export")
+    assert (
+        kind is format_of_response("text/plain", "/a.csv") is format_of_response("application/vnd.ms-excel", "/a.csv")
+    )
+    assert format_of_response("text/html", "/a.csv") is format_of("a.html")

@@ -23,6 +23,8 @@ USER_AGENT = "Mozilla/5.0 (compatible; docsistent)"
 
 
 MAX_PAGE = 50_000_000  # bytes
+TABLES = (".csv", ".tsv")
+MAX_TABLE = 200_000  # bytes, in folders: larger ones are usually data, and cost much to read
 
 
 class LoadError(Exception):
@@ -230,7 +232,9 @@ def _crawl(
             except ValueError:  # malformed address
                 continue
             if not re.search(
-                r"\.(png|jpe?g|gif|svg|webp|pdf|docx|odt|pptx|odp|xlsx|xlsm|zip|gz|js|css|xml|ico)$", nxt, re.IGNORECASE
+                r"\.(png|jpe?g|gif|svg|webp|pdf|docx|odt|pptx|odp|xlsx|xlsm|csv|tsv|zip|gz|js|css|xml|ico)$",
+                nxt,
+                re.IGNORECASE,
             ):
                 seen.add(nxt)
                 queue.append(nxt)
@@ -259,7 +263,8 @@ def _project(folder: Path) -> Path:
 
 
 def _has_source(pdf: Path, files: list[Path]) -> bool:
-    return any(f.stem == pdf.stem and f.parent == pdf.parent and f.suffix.lower() != ".pdf" for f in files)
+    other = (".pdf", *TABLES)  # nobody exports these as a PDF
+    return any(f.stem == pdf.stem and f.parent == pdf.parent and f.suffix.lower() not in other for f in files)
 
 
 def _with_includes(path: Path, warnings: list[str], exclude: Iterable[str], used: set[str]) -> list[Doc]:
@@ -331,9 +336,14 @@ def load(
             exports = {f for f in found if f.suffix.lower() == ".pdf" and _has_source(f, found)}
             for f in sorted(exports):
                 log(f"{f} left out: there is a file with the same name in another format, probably its source")
-            found = [f for f in found if f not in exports]
+            data = {f for f in found if f.suffix.lower() in TABLES and f.stat().st_size > MAX_TABLE}
+            for f in sorted(data):
+                log(f"{f} left out: a table of {f.stat().st_size:,} bytes is probably data. Name the file to read it")
+            found = [f for f in found if f not in exports | data]
             if not found:
-                raise LoadError(f"every documentation file in {src} is excluded or ignored by Git")
+                raise LoadError(
+                    f"every documentation file in {src} is left out: excluded, ignored by Git or a large table"
+                )
             root = _project(p)
             for f in found:
                 if not f.resolve().is_relative_to(p.resolve()):

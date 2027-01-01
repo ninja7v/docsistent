@@ -128,6 +128,7 @@ Changing a file repeats the reading step for the parts it is in or is compared w
 | Documents | Word (`.docx`), LibreOffice Writer (`.odt`) | sections |
 | Presentations | PowerPoint (`.pptx`), LibreOffice Impress (`.odp`) | slides |
 | Spreadsheets | Excel (`.xlsx`, `.xlsm`) | sheets and rows |
+| Tables as text | `.csv`, `.tsv` | lines |
 
 Diagrams written as text (Mermaid, PlantUML, ASCII) are read, and with Claude also [pictures](#comparing-pictures-with-the-text).
 Other file types are refused.
@@ -141,6 +142,8 @@ Other file types are refused.
   Of a formula the saved result is read, or the formula itself if there is none. Charts, macros and the lists for drop-down cells are not read.
 - A LaTeX file is read together with the files it includes.
 - A PDF next to a file with the same name in another format is taken for its export, and left out unless you name it.
+- In a folder, CSV and TSV files over 200,000 bytes are taken for data and left out unless you name them.
+  What separates the cells is found out from the file: commas, semicolons, tabs or `|`.
 - In a folder, hidden files and files that Git ignores are left out; `--no-gitignore` reads the ignored ones.
 - `--exclude` can be repeated and ignores case.
   Without a slash (`old`, `*.txt`) it matches a file or folder name at any depth, with one (`old/*`) the path from the checked folder or from the current one.

@@ -12,9 +12,9 @@ from .markdown import MARKDOWN, PLAIN
 from .office import DOCX, ODP, ODT, PPTX
 from .pdf import PDF
 from .rst import RST
-from .spreadsheet import EXCEL
+from .spreadsheet import CSV, EXCEL, TSV
 
-FORMATS = (MARKDOWN, PLAIN, RST, ASCIIDOC, LATEX, HTML, PDF, DOCX, ODT, PPTX, ODP, EXCEL)
+FORMATS = (MARKDOWN, PLAIN, RST, ASCIIDOC, LATEX, HTML, PDF, DOCX, ODT, PPTX, ODP, EXCEL, CSV, TSV)
 _BY_SUFFIX = {suffix: f for f in FORMATS for suffix in f.suffixes}
 SUFFIXES = frozenset(_BY_SUFFIX)
 
@@ -34,6 +34,8 @@ def format_of_response(media_type: str, name: str) -> Format | None:
     for f in FORMATS:
         if media_type in f.media_types:
             return f
+    if format_of(name) in (CSV, TSV) and media_type in ("text/plain", "application/vnd.ms-excel"):  # also common
+        return format_of(name)
     if media_type.startswith("text/") or media_type == "application/json":
         return markup_of(name)
     if media_type == "application/octet-stream" and format_of(name).converted:  # as code hosts send any file
