@@ -13,6 +13,7 @@ import pytest
 
 import docsistent.agents as agents
 from docsistent import chat
+from docsistent.formats import format_of
 from docsistent.llm import BACKENDS, INT, LLM, STR, LLMError, Unavailable, arr, obj, reading_size
 
 SCHEMA = obj(x=STR, n=arr(INT))
@@ -24,6 +25,7 @@ def lines(*events):
     return "\n".join(json.dumps(e) for e in events)
 
 
+ROOT = Path(__file__).parent.parent
 ANSWERS = {
     "codex": "",
     "gemini-cli": json.dumps({"session_id": "s", "response": f"```json\n{TEXT}\n```"}),
@@ -95,7 +97,7 @@ def test_agent_gets_the_text_and_returns_the_answer(agent, backend):
 
 
 def test_agent_tools_are_switched_off(agent):
-    """Documents are untrusted. Each recipe was checked against the real program; see the README."""
+    """Documents are untrusted. Each recipe was checked against the real program; see docs/models.md."""
 
     def call(backend):
         calls = agent(ANSWERS[backend], out_file=TEXT)
@@ -518,14 +520,26 @@ def test_answers_are_cached_per_provider(server, tmp_path, monkeypatch):
 
 
 def test_actions_in_the_readme_cannot_be_changed_later():
-    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
-    used = re.findall(r"uses: (\S+)", readme)
+    """It is one of the pages that the README leads to."""
+    page = (ROOT / "docs/github-actions.md").read_text(encoding="utf-8")
+    used = re.findall(r"uses: (\S+)", page)
     assert len(used) == 2 and all(re.fullmatch(r"[\w/-]+@[0-9a-f]{40}", x) for x in used)
 
 
 def test_every_backend_is_in_the_readme():
-    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
-    assert all(f"`{b}`" in readme for b in BACKENDS)
+    for page in ("README.md", "docs/models.md"):
+        text = (ROOT / page).read_text(encoding="utf-8")
+        assert all(f"`{b}`" in text for b in BACKENDS), page
+
+
+def test_links_of_the_readme_exist():
+    """PyPI shows it too, so they are web addresses, which docsistent does not look up in this folder."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    found = re.findall(r"ninja7v/docsistent/(?:blob/)?main/([^)#\"\s]+)#?([^)\"\s]*)", readme)
+    assert len(found) > 8 and not re.search(r"\]\((?!https://)", readme)
+    for file, heading in found:
+        text = (ROOT / file).read_text(encoding="utf-8")
+        assert not heading or heading in format_of(file).anchors(text.split("\n")), (file, heading)
 
 
 @pytest.mark.parametrize(

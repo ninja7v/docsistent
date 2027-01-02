@@ -1,6 +1,6 @@
 # Measuring how well it works
 
-The results are in the [README](../README.md#how-well-it-works). This is how to get new ones that can be trusted.
+The results are in [How well it works](results.md). This is how to get new ones that can be trusted.
 
 ## Rules
 

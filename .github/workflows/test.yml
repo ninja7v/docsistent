@@ -94,5 +94,5 @@ jobs:
           persist-credentials: false
       - uses: ./
         with:
-          args: README.md docs/ --mode links
+          args: README.md CONTRIBUTING.md docs/ --mode links
           upload: "false"
