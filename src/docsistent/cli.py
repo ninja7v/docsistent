@@ -22,7 +22,7 @@ from .llm import LLM, LLMError, Unavailable
 from .load import LoadError, load
 from .prices import shown
 from .report import FORMATS, is_report
-from .safe import clean
+from .safe import clean, whole
 
 OLD_CACHE = Path(".docsistent/cache")
 OVERWRITE = "--output would overwrite a document; choose another name or delete it first"
@@ -204,7 +204,7 @@ def _check(a: argparse.Namespace, docs: list[Doc], start: float) -> Result:
         if a.small_model is None:
             _log(f"{a.model} is taken for a small model, so it is asked short questions (--no-small-model)")
     check_max_cost(a, readers)
-    llm = LLM(a.backend, a.model, cache, a.base_url, a.max_calls, a.max_cost, a.price)
+    llm = LLM(a.backend, a.model, cache, a.base_url, a.max_calls, a.max_cost, a.price, _log)
     try:
         res = Checker(
             llm,
@@ -263,10 +263,10 @@ def _write(a: argparse.Namespace, res: Result) -> None:
     if a.smt_dir:
         for i, f in enumerate(res.findings, 1):
             if f.proved and f.smt2:
-                (a.smt_dir / f"finding-{i}.smt2").write_text(f.smt2, encoding="utf-8")
+                (a.smt_dir / f"finding-{i}.smt2").write_text(whole(f.smt2), encoding="utf-8")
     report = FORMATS[a.format](res, a.verbose)
     if a.output:
-        a.output.write_text(report, encoding="utf-8")
+        a.output.write_text(whole(report), encoding="utf-8")
         _log(f"report written to {a.output}")
     else:
         print(report)

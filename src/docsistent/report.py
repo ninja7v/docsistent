@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import asdict
 from pathlib import Path
@@ -147,8 +148,12 @@ def text(r: Result, verbose: bool = False) -> str:
         out.append("")
     out += [f"⚠️ warning: {w}" for w in r.warnings]
     out += [f"{summary_icon(r)} {summary(r)}"] + ([] if r.links_only else [caveat(r)])
-    # Quotes come from the documents, which must not be able to control the terminal.
-    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", "\n".join(out))
+    return _printable("\n".join(out))
+
+
+def _printable(text: str) -> str:
+    """Quotes come from the documents, which must not be able to control the terminal."""
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text)
 
 
 def fenced(lines: list[str]) -> list[str]:
@@ -210,7 +215,7 @@ def markdown(r: Result, verbose: bool = False) -> str:
         ] + [""]
     if verbose and (r.accepted or r.accepted_links):
         out += ["## Accepted in the baseline", ""] + [f"- {x}" for x in accepted(r)]
-    return "\n".join(out).rstrip() + "\n"
+    return _printable("\n".join(out)).rstrip() + "\n"
 
 
 def _plain(f: Finding) -> dict:
@@ -285,7 +290,7 @@ def sarif(r: Result, verbose: bool = False) -> str:
         p = paths.get(doc)
         if p is None:
             return doc
-        return quote(p.relative_to(Path.cwd()).as_posix()) if p.is_relative_to(Path.cwd()) else p.as_uri()
+        return quote(os.fsencode(p.relative_to(Path.cwd()).as_posix())) if p.is_relative_to(Path.cwd()) else p.as_uri()
 
     def loc(doc, line, end=None, message=None):
         if r.doc(doc).unit != "line" or holder(doc) != doc:  # GitHub needs a line, so the text tells the place

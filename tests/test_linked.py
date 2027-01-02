@@ -253,3 +253,17 @@ def test_statements_are_put_below_the_link():
     new, origin = X.placed(doc, found)
     assert [new.lines[n - 1][-8:] for n in origin] == ["It is 2.", "It is 4."]
     assert new.lines.index("end") > max(origin) - 1 and [new.source_line(n) for n in origin] == [2, 4]
+
+
+def test_pictures_that_cannot_be_had_say_why(project, tmp_path, monkeypatch):
+    folder = tmp_path / "project/docs/guide/img"
+    (folder / "one.svg").write_text("<svg><text>a</text></svg>")
+    (folder / "large.svg").write_bytes(b"<svg><text>a</text><text>b</text></svg>" + b" " * linked.MOST_SVG)
+    inline = "data:image/png;base64,AAAAA"
+    found = project(f"![](img/one.svg)\n\n![](img/large.svg)\n\n![]({inline})\n\n![](https://[x/a.png)")
+    for x, why in zip(found, ("hardly any text", "too large to read", "it is damaged", ""), strict=True):
+        assert why in x.why_not and x.why_not
+    (folder / "large.png").write_bytes(image(300, 300))
+    monkeypatch.setattr(linked, "MOST_BYTES", 10)
+    (x,) = project("![](img/large.png)")
+    assert x.why_not == "too large to send"

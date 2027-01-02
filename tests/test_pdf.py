@@ -1,3 +1,4 @@
+import importlib
 import json
 import re
 import time
@@ -278,6 +279,7 @@ def test_reports_show_pages():
     assert found["relatedLocations"][0]["physicalLocation"]["region"]["startLine"] == 3
 
 
+@pytest.mark.process
 @pytest.mark.parametrize(
     ("worker", "reason"),
     [("import os; os._exit(3)", "crashed: exit code 3"), ("import time; time.sleep(60)", "more than 1 seconds")],
@@ -294,6 +296,7 @@ def test_crash_or_endless_work_only_costs_that_file(tmp_path, monkeypatch, worke
     assert len(warnings) == 1 and reason in warnings[0]
 
 
+@pytest.mark.process
 def test_modules_in_the_current_folder_are_not_run(tmp_path, monkeypatch):
     for name in ("json", "liteparse", "pickle", "re"):
         (tmp_path / f"{name}.py").write_text("open('planted', 'w').close()", encoding="utf-8")
@@ -308,3 +311,27 @@ def test_the_dots_of_a_table_of_contents_are_left_out():
         "scanned": False,
     }
     assert _lines(page)[:2] == ["1.2 Import … 12 1.3 Export … 14", "Wait ... then go. v1.2.3.4.5.6"]
+
+
+def test_a_layout_that_nobody_thought_of_does_not_cost_the_document(monkeypatch):
+    monkeypatch.syspath_prepend(str(WORKER))
+    tables = importlib.import_module("tables")
+    monkeypatch.setattr(tables, "_corrected", lambda page: 1 / 0)
+    assert "The limit is 5." in read(text("The limit is 5.")).lines
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        "",
+        "BT /F1 0 Tf 72 700 Td (Nothing) Tj ET",
+        "BT /F1 12 Tf -900 99999 Td (Far away) Tj ET",
+        "BT /F1 12 Tf 0 1 -1 0 300 300 Tm (Turned) Tj ET",
+        "q Q Q Q BT (No font) Tj",
+        "1e99 0 0 1e99 0 0 cm 0 0 1 1 re S",
+    ],
+)
+def test_odd_pages_do_not_cost_the_others(page):
+    doc = read(text("The limit is 5."), page, text("The limit is 6."))
+    assert [doc.source_line(doc.lines.index(x) + 1) for x in ("The limit is 5.", "The limit is 6.")] == [1, 3]
+    PDF.pictures(pdf(text("The limit is 5."), page))

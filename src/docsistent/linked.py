@@ -181,9 +181,9 @@ def _file(doc: Doc, target: str, shared: list[Path]) -> Path:
 
 
 def _description(line: str, target: str) -> str:
-    place = re.escape(target)
-    if m := re.search(rf"!\[((?:[^\[\]]|\[[^\]]*\])*)\]\(<?{place}", line):
-        return m[1]
+    for m in re.finditer(r"(?=(!\[((?:[^\[\]]|\[[^\]]*\])*)\]\(<?))", line):  # also one within another
+        if line.startswith(target, m.end(1)):
+            return m[2]
     named = re.findall(r"!\[((?:[^\[\]]|\[[^\]]*\])*)\](?!\()", line)
     if target not in line and len(named) == 1:
         return named[0]

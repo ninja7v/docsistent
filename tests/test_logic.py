@@ -3,7 +3,7 @@ from itertools import combinations, product
 
 import pytest
 
-from docsistent.logic import Rule, Theory, Var
+from docsistent.logic import MAX_CONFLICTS, Rule, RuleError, Theory, Var
 
 T = Var("timeout", "int")
 PLAN = Var("plan", "enum", ("free", "pro"))
@@ -189,8 +189,9 @@ def test_a_clash_in_one_situation_does_not_hide_another():
     assert got == [("dead_rule", ("c0", "c1")), ("conflict", ("c1", "c2"))]
 
 
-def test_conflicts_agree_with_trying_every_value():
-    pick, numbers = random.Random(1), range(4)
+@pytest.mark.parametrize("seed", range(4))
+def test_conflicts_agree_with_trying_every_value(seed):
+    pick, numbers = random.Random(seed), range(4)
     vs = [Var("n", "int"), Var("t", "int"), Var("b", "bool"), Var("p", "enum", ("x", "y"), closed=True)]
     worlds = [dict(zip("ntbp", w, strict=True)) for w in product(numbers, numbers, (False, True), "xy")]
 
@@ -203,9 +204,10 @@ def test_conflicts_agree_with_trying_every_value():
         return pick.choice([a, a, a, f"{a} and {b}", f"({a}) or ({b})", f"not ({a})"])
 
     def true(text):  # these texts are made above; what a model writes is never evaluated
-        return [bool(eval(text, {}, dict(w))) for w in worlds]
+        code = compile(text, "rule", "eval")
+        return [bool(eval(code, {}, dict(w))) for w in worlds]
 
-    for _ in range(100):
+    for _ in range(25):
         rules = [(pick.choice(["True", condition()]), condition()) for _ in range(pick.randint(2, 5))]
         when = [true(a) for a, _ in rules]
         holds = [[not a or b for a, b in zip(w, true(t), strict=True)] for w, (_, t) in zip(when, rules, strict=True)]
@@ -230,3 +232,33 @@ def test_conflicts_agree_with_trying_every_value():
         for i, situation in enumerate(when):  # none missed
             if rules[i][0] != "True" and any(situation) and clash(range(len(rules)), situation):
                 assert any(clash(claims, situation) for claims, _ in found), (rules, i)
+
+
+def test_calculations_and_connectives():
+    vs = [Var("n", "int"), Var("x", "real"), Var("a", "bool"), Var("b", "bool")]
+    assert kinds(vs, ("True", "n + 1 == 3"), ("True", "n * 2 - 1 == 5")) == [("conflict", ("c0", "c1"))]
+    assert not kinds(vs, ("True", "n / 2 == 1.5"), ("True", "n == 3"), ("True", "x / 2 == 0.5"), ("True", "x == 1"))
+    assert kinds(vs, ("True", "implies(a, b)"), ("True", "a"), ("True", "not b")) == [("conflict", ("c0", "c1", "c2"))]
+    assert kinds(vs, ("True", "iff(a, b)"), ("True", "a"), ("True", "not b")) == [("conflict", ("c0", "c1", "c2"))]
+    assert not kinds(vs, ("True", "iff(a, b)"), ("True", "a"), ("True", "b"))
+    theory = Theory(vs, [])
+    for text in (
+        "n in 3",
+        "n in []",
+        "xor(a, b)",
+        "implies(a)",
+        "implies(a, b, c=1)",
+        "a.b",
+        "n[0]",
+        "n ** 9 ** 9 == 1",
+    ):
+        with pytest.raises(RuleError):
+            theory.parse_bool(text)
+    with pytest.raises(RuleError, match="unknown sort"):
+        Theory([Var("n", "text")], [])
+
+
+def test_the_number_of_conflicts_is_limited():
+    vs = [Var(f"v{n}", "int") for n in range(MAX_CONFLICTS + 5)]
+    rules = [Rule(f"{n}{x}", "True", f"v{n} == {x}") for n in range(len(vs)) for x in (1, 2)]
+    assert len(Theory(vs, rules).conflicts()) == MAX_CONFLICTS

@@ -254,3 +254,28 @@ def test_a_file_cannot_take_all_memory():
     code += "m['limit_memory']()\ntry: bytearray(1 << 30)\nexcept MemoryError: print('refused')"
     run = subprocess.run([sys.executable, "-c", code], cwd=WORKER, capture_output=True, text=True)
     assert run.stdout.strip() == "refused", run.stderr
+
+
+def test_round_and_turned_shapes():
+    line = '<line stroke="#000" x1="100" y1="25" x2="198" y2="25" marker-end="url(#arrow)"/>'
+    arrow = (['An arrow goes from "Web" to "Cache".'], 0)
+    for second in (
+        '<circle cx="230" cy="25" r="30" fill="#fff"/>',
+        '<ellipse cx="250" cy="25" rx="50" ry="25" fill="#fff"/>',
+        '<rect transform="rotate(90 250 25)" x="225" y="-25" width="50" height="100" fill="#fff"/>',
+        '<rect transform="matrix(1 0 0 1 200 0)" x="0" y="0" width="100" height="50" fill="#fff"/>',
+        '<rect transform="rotate(360)" x="200" y="0" width="100" height="50" fill="#fff"/>',
+    ):
+        assert read(ARROW + boxed("Web", 0) + second + '<text x="220" y="30">Cache</text>' + line) == arrow, second
+
+
+def test_an_arrow_in_both_directions():
+    ends = 'marker-start="url(#arrow)" marker-end="url(#arrow)"'
+    line = f'<line stroke="#000" x1="102" y1="25" x2="198" y2="25" {ends}/>'
+    said, _ = read(ARROW + boxed("Web", 0) + boxed("Cache", 200) + line)
+    assert said == ['An arrow in both directions connects "Web" and "Cache".']
+
+
+def test_a_map_is_no_diagram():
+    boxes = "".join(boxed(f"n{n}", 200 * n) for n in range(600))
+    assert read(boxes + '<line stroke="#000" x1="100" y1="25" x2="200" y2="25"/>')[0] == []

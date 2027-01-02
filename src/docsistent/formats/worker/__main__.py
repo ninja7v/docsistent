@@ -151,28 +151,36 @@ def limit_memory() -> None:
         resource.setrlimit(resource.RLIMIT_AS, (most, hard))
 
 
-if __name__ == "__main__":
-    kind = sys.argv[1]
+def read(body: bytes, kind: str) -> dict:
+    if kind.endswith("-pictures"):
+        return shared(only_pictures(body, kind.removesuffix("-pictures"))["pictures"])
+    if kind in ("xlsx", "ods"):
+        import calc
+        import workbook
+
+        return {"sheets": workbook.sheets(body, calc.sheets if kind == "ods" else workbook.excel)}
+    if kind == "mail":
+        import mail
+
+        return mail.read(body)
+    if kind == "svg":
+        return drawing(body)
+    return (pdf if kind == "pdf" else office)(body, kind)
+
+
+def answer(kind: str, body: bytes | None = None) -> bytes:
+    """What the document holds, or why it cannot be read. Without `body`, this is a process for one document."""
     try:
-        limit_memory()
-        body = sys.stdin.buffer.read()
-        if kind.endswith("-pictures"):
-            answer = shared(only_pictures(body, kind.removesuffix("-pictures"))["pictures"])
-        elif kind in ("xlsx", "ods"):
-            import calc
-            import workbook
-
-            answer = {"sheets": workbook.sheets(body, calc.sheets if kind == "ods" else workbook.excel)}
-        elif kind == "mail":
-            import mail
-
-            answer = mail.read(body)
-        elif kind == "svg":
-            answer = drawing(body)
-        else:
-            answer = (pdf if kind == "pdf" else office)(body, kind)
+        if body is None:
+            limit_memory()
+            body = sys.stdin.buffer.read()
+        found = read(body, kind)
     except MemoryError:
-        answer = {"error": f"reading it needs more than {MOST_MEMORY >> 30} GB of memory"}
+        found = {"error": f"reading it needs more than {MOST_MEMORY >> 30} GB of memory"}
     except Exception as e:  # each library has its own
-        answer = {"error": str(e)}
-    sys.stdout.buffer.write(json.dumps(answer).encode())
+        found = {"error": str(e)}
+    return json.dumps(found).encode()
+
+
+if __name__ == "__main__":
+    sys.stdout.buffer.write(answer(sys.argv[1]))

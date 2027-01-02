@@ -359,3 +359,39 @@ def test_other_compound_files_are_no_mails(tmp_path):
     (tmp_path / "a.msg").write_bytes(ole({"WordDocument": b"x"}))
     with pytest.raises(LoadError, match="not a mail"):
         load([str(tmp_path / "a.msg")])
+
+
+def test_mails_in_mails(tmp_path):
+    inner = f"{HEAD}\nThe limit is 7.\n".encode()
+    docs = read(tmp_path, multi(part("Outer"), part(inner, "message/rfc822")))  # base64 is not allowed, but common
+    assert "The limit is 7." in docs[1].lines
+    status = b"Content-Type: message/delivery-status\n\nReporting-MTA: dns; x\n\nAction: failed\nStatus: 5.1.1\n"
+    (doc,) = read(tmp_path, multi(part("Not sent"), status, kind="report"))
+    assert "Status: 5.1.1" in doc.text
+    body = inner
+    for n in range(25):
+        body = multi(part(body, "message/rfc822", encode=False), edge=f"edge-{n}-")
+    (tmp_path / "a.eml").write_bytes(body)
+    with pytest.raises(LoadError, match="too many mails in each other"):
+        load([str(tmp_path / "a.eml")])
+
+
+@pytest.mark.parametrize("ticks", [1, 2**63, 2**64 - 1])
+def test_outlook_impossible_dates(tmp_path, ticks):
+    [doc] = read(tmp_path, ole(folder(32, [(0x0039, ticks)], _0037001F="x", _1000001F="The limit is 5.")), "a.msg")
+    assert "The limit is 5." in doc.lines
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"Subject: =?utf-8?B?!!!?= =?no-such?Q?x?=\nContent-Type: text/plain; charset=no-such\n\ntext",
+        b"Subject: x\nContent-Type: multipart/mixed\n\ntext",  # without a boundary
+        b"Subject: x\nContent-Type: multipart/mixed; boundary=a\n\n--a\n\ntext",  # cut off
+        b"Subject: x\nContent-Type: ;;;\nContent-Transfer-Encoding: no-such\n\ntext",
+        b"Subject: x\nContent-Transfer-Encoding: base64\n\nA",
+    ],
+)
+def test_malformed_mails_are_read_as_far_as_possible(tmp_path, body):
+    [doc] = read(tmp_path, body)
+    assert doc.lines[0].startswith("Subject: ") and ("text" in doc.text or b"base64" in body)

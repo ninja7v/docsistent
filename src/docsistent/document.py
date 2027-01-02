@@ -15,6 +15,7 @@ from .formats import Attachment, Format, Heading, markup_of
 from .safe import join
 
 NUMBER_EVERY = 10  # lines with text
+NOT_LATIN = re.compile("[^\x00-\u024f]+")
 BADGE = re.compile(r"shields\.io|badge", re.I)
 LONG_LINE = 4000  # longer ones are cut, as places are given and texts are divided by lines
 
@@ -153,7 +154,7 @@ class Chunk:
 
 def width(line: str) -> int:
     """The size, in characters of English: other scripts need two or three times as many tokens."""
-    return len(line) + 1 + (0 if line.isascii() else round(1.5 * sum(x > "\u024f" for x in line)))
+    return len(line) + 1 + (0 if line.isascii() else round(1.5 * (len(line) - len(NOT_LATIN.sub("", line)))))
 
 
 def wrapped(doc: Doc, limit: int = LONG_LINE) -> Doc:

@@ -45,7 +45,7 @@ def options(path: Path = Path("pyproject.toml")) -> list[str]:
         tool = tomllib.loads(path.read_text(encoding="utf-8")).get("tool", {})
     except FileNotFoundError:
         return []
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         raise ConfigError(f"cannot read {path}: {e}") from e
     table = tool.get("docsistent", {}) if isinstance(tool, dict) else {}
     if not isinstance(table, dict):

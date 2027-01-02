@@ -17,7 +17,7 @@ from . import agents, chat, prices
 from .errors import LLMError, Lost, Unavailable
 from .models import known
 from .prices import Price, Usage
-from .safe import which
+from .safe import which, whole
 
 DEFAULT_MODEL = "claude-opus-5-6"
 # Reads everything a second time: two models miss different things, and one long text costs less than overlapping parts.
@@ -141,7 +141,7 @@ def parse(answer: str | dict, schema: dict) -> dict:
     if isinstance(answer, str):
         try:
             answer = json.loads(answer[answer.index("{") : answer.rindex("}") + 1])
-        except ValueError as e:
+        except (ValueError, RecursionError) as e:  # a small model can repeat a bracket without end
             raise LLMError(f"the model did not answer with JSON: {answer.strip()[:200]!r}") from e
     if not fits(answer, schema):
         raise LLMError(f"the model's answer does not have the requested form: {str(answer)[:200]}")
@@ -157,6 +157,19 @@ def chosen(backend: str) -> str:
     return backend
 
 
+def _save(file: Path, answer: str) -> None:
+    file.parent.mkdir(parents=True, exist_ok=True)
+    ignore = file.parent / ".gitignore"  # answers quote the documents
+    if not ignore.exists():
+        ignore.write_text("*\n")
+    tmp = file.with_suffix(f".{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(answer, encoding="utf-8")
+        tmp.replace(file)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 class LLM:
     def __init__(
         self,
@@ -167,6 +180,7 @@ class LLM:
         max_calls: int | None = None,
         max_cost: float | None = None,
         price: Price | None = None,
+        log=lambda message: None,
     ):
         if model and model.startswith("-"):  # would be read as an option of the program that is called
             raise LLMError(f"unexpected characters in the model name {model!r}")
@@ -184,6 +198,7 @@ class LLM:
         self._running = 0.0  # what the calls that are not finished will cost at least
         self.stage_cost: dict[str, float] = {}
         self._lock = threading.Lock()
+        self._log, self._unsaved = log, False
         if base_url and backend not in chat.PROVIDERS:
             raise LLMError(f"--base-url does not work with --backend {backend}")
         if backend in chat.PROVIDERS:
@@ -224,7 +239,7 @@ class LLM:
         model: str | None = None,
         images: list[bytes] | None = None,
     ) -> dict:
-        model = model or self.model
+        model, prompt = model or self.model, whole(prompt)
         parts = [model, effort, system, prompt, schema]
         parts += [hashlib.sha256(x).hexdigest() for x in images or []]
         more = {"images": images} if images else {}
@@ -239,7 +254,7 @@ class LLM:
         if file and file.exists():
             try:
                 data = json.loads(file.read_text(encoding="utf-8"))
-            except ValueError:
+            except (OSError, ValueError, RecursionError):
                 data = None
             if fits(data, schema):  # otherwise it is damaged, so ask again
                 with self._lock:
@@ -258,12 +273,13 @@ class LLM:
                 self._running += least
             try:
                 if self.backend in ("api", *chat.PROVIDERS):
-                    data = call(system, prompt, schema, effort, stage, model, **more)
+                    data = json.dumps(call(system, prompt, schema, effort, stage, model, **more), ensure_ascii=False)
                 else:
                     # Claude Code, Grok Build, Copilot and Hermes replace @path in a prompt by that file, even with
                     # all tools off, so a document could send any local file to the provider.
                     data = call(system, prompt.replace("@", AT), schema, effort, stage, model, **more)
-                    data = json.loads(json.dumps(data, ensure_ascii=False).replace(AT, "@"))
+                    data = json.dumps(data, ensure_ascii=False).replace(AT, "@")
+                data = json.loads(whole(data))
                 break
             except LLMError as e:
                 if isinstance(e, Lost):
@@ -276,13 +292,13 @@ class LLM:
         with self._lock:
             self.calls += 1
         if file:
-            file.parent.mkdir(parents=True, exist_ok=True)
-            ignore = file.parent / ".gitignore"  # answers quote the documents
-            if not ignore.exists():
-                ignore.write_text("*\n")
-            tmp = file.with_suffix(f".{threading.get_ident()}.tmp")
-            tmp.write_text(json.dumps(data), encoding="utf-8")
-            tmp.replace(file)
+            try:
+                _save(file, json.dumps(data))
+            except OSError as e:  # a full disk, or a virus scanner that reads it: this run has the answer
+                with self._lock:
+                    first, self._unsaved = not self._unsaved, True
+                if first:
+                    self._log(f"some answers cannot be saved, so a later run is paid for again: {e}")
         return data
 
     def _check_cost(self, least: float) -> None:
@@ -398,7 +414,7 @@ class LLM:
         for answer in (texts[-1] if texts else "", "".join(texts)):
             try:
                 data = json.loads(answer)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if fits(data, schema):
                 return data
@@ -450,9 +466,11 @@ class LLM:
                 raise Lost("the claude command timed out") from e
         try:
             out = json.loads((p.stdout.strip().splitlines() or [""])[-1] if images else p.stdout)
-        except ValueError as e:
+            if not isinstance(out, dict):
+                raise ValueError("not an object")
+        except (ValueError, RecursionError) as e:
             raise LLMError(f"claude failed: {(p.stderr or p.stdout).strip()[:400]}") from e
-        self._charge(stage, Usage(0, 0, cost=out.get("total_cost_usd") or 0))
+        self._charge(stage, Usage(0, 0, cost=prices.dollars(out.get("total_cost_usd")) or 0))
         if out.get("is_error") or not isinstance(out.get("structured_output"), dict):
             why = str(out.get("result"))[:400]
             stop = re.search(r"hit your .*limit|usage limit|credit balance|/login|authenticat", why, re.I)

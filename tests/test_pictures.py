@@ -1,8 +1,10 @@
 """Pictures: finding them in documents, reading them and checking what they say. No model is asked."""
 
 import base64
+import importlib
 import io
 import json
+import random
 import struct
 import zipfile
 import zlib
@@ -18,6 +20,7 @@ from docsistent import prompts as P
 from docsistent.baseline import Baseline
 from docsistent.document import Doc
 from docsistent.formats import format_of
+from docsistent.formats.isolated import WORKER
 from docsistent.llm import LLMError
 from docsistent.load import load
 from docsistent.pipeline import Checker, TooLarge
@@ -715,3 +718,52 @@ def test_an_accepted_finding_is_kept_if_its_picture_could_not_be_read(check):
 
 def test_links_can_be_checked_without_a_model_that_sees(run):
     assert run(Fake(), "--images", "--mode", "links", "--backend", "ollama")[0] != 2
+
+
+def test_kinds_of_pictures():
+    jpeg = b"\xff\xd8\xff\xe0\x00\x04ab\xff\xc0\x00\x11\x08\x00\x64\x00\xc8" + b"x" * 9
+    assert X.kind_of(image(7, 5)) == ("image/png", (7, 5)) and X.kind_of(jpeg) == ("image/jpeg", (200, 100))
+    assert X.kind_of(b"GIF89a\x03\x00\x04\x00") == ("image/gif", (3, 4))
+    assert X.kind_of(b"RIFF1234WEBPVP8 ") == ("image/webp", (0, 0))
+    assert X.kind_of(b"\xff\xd8\xff" + b"\0" * 30) == ("image/jpeg", (0, 0))  # damaged, but perhaps not for others
+    for start in (image(), jpeg, b"GIF89a\x03\x00\x04\x00", b"RIFF1234WEBP", b"BM", b""):
+        for n in range(len(start[:40])):
+            X.kind_of(start[:n])
+    assert X.useless(pic(media="image/png"), (X.LARGEST + 1, 500), 1) == "too large to send"
+
+
+@pytest.mark.parametrize(
+    "box, where",
+    [((0, 0, 0.2, 0.2), "top left"), ((0.8, 0.8, 1, 1), "bottom right"), ((0.4, 0.4, 0.6, 0.6), "middle"), (None, "")],
+)
+def test_where_a_picture_is(box, where):
+    assert pic(box=box).where == where
+
+
+def test_pictures_of_a_damaged_file_are_reported(tmp_path):
+    (tmp_path / "a.pdf").write_bytes(b"%PDF-1.4 damaged")
+    gone = Doc("b.pdf", ["text"], path=tmp_path / "gone.pdf")
+    found, able = X.find([Doc("a.pdf", ["text"], path=tmp_path / "a.pdf"), gone])
+    assert [x.doc for x in found] == ["a.pdf", "b.pdf"] and not able
+    assert all("cannot be read: " in x.why_not and not x.data for x in found)
+
+
+def test_rows_of_a_png_are_read_as_the_standard_says(monkeypatch):
+    monkeypatch.syspath_prepend(str(WORKER))
+    unfiltered = importlib.import_module("pictures").unfiltered
+    pick = random.Random(1)
+
+    def paeth(a, b, c):
+        return min((a, b, c), key=lambda x: abs(a + b - c - x))
+
+    for _ in range(300):
+        step, kind = pick.randint(1, 4), pick.randint(0, 4)
+        size = step * pick.randint(1, 9)
+        line, above = (bytearray(pick.choice([0, 1, 127, 128, 255, 200]) for _ in range(size)) for _ in "ab")
+        if pick.random() < 0.3:
+            line, above = bytearray(size), bytearray([pick.randrange(256)]) * size
+        out = bytearray()
+        for i, x in enumerate(line):
+            a, c = (out[i - step], above[i - step]) if i >= step else (0, 0)
+            out.append((x + (0, a, above[i], (a + above[i]) // 2, paeth(a, above[i], c))[kind]) & 255)
+        assert unfiltered(kind, bytearray(line), bytearray(above), step) == out, (kind, step, line, above)

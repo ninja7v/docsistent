@@ -127,9 +127,12 @@ def test_status_asks_again_when_head_is_refused(monkeypatch):
 
     class Server(BaseHTTPRequestHandler):
         def do_HEAD(self):
-            self.send_error(404)
+            if self.path != "/gone":  # there, it hangs up
+                self.send_error(404)
 
         def do_GET(self):
+            if self.path == "/gone":
+                return
             self.send_response(200 if self.path == "/ok" else 410)
             self.end_headers()
 
@@ -141,7 +144,11 @@ def test_status_asks_again_when_head_is_refused(monkeypatch):
     base = f"http://127.0.0.1:{server.server_port}"
     try:
         assert _status(f"{base}/ok") == 200 and _status(f"{base}/x") == 410
+        assert isinstance(_status(f"{base}/gone"), str)
     finally:
         server.shutdown()
         server.server_close()
-    assert isinstance(_status(base), str)
+
+
+def test_an_address_that_cannot_be_written_is_no_crash():
+    assert isinstance(_status("https://example.com/\ud800"), str)

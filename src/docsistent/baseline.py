@@ -27,7 +27,7 @@ class Baseline:
     def read(cls, path: Path) -> Baseline:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, RecursionError) as e:
             raise BaselineError(f"cannot read the baseline {path}: {e}") from e
         try:
             for f in data["findings"]:
@@ -42,7 +42,10 @@ class Baseline:
 
     def write(self, path: Path) -> None:
         data = {"version": 1, "findings": self.findings, "broken_links": self.links}
-        path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        out = json.dumps(data, indent=2, ensure_ascii=False)
+        # Halves of characters, as in some file names, have to be the same when they are read again.
+        out = re.sub("[\ud800-\udfff]", lambda m: f"\\u{ord(m[0]):04x}", out)
+        path.write_text(out + "\n", encoding="utf-8")
 
     def apply(self, res: Result) -> None:
         """Move the accepted findings and links out of the result."""

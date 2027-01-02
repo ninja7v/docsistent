@@ -25,6 +25,7 @@ dev = [
     "pytest>=8",
     "anthropic>=2.25",
     "ruff>=0.17.8",
+    "pytest-xdist>=3.8",
 ]
 
 [project.scripts]
@@ -43,6 +44,8 @@ build-backend = "hatchling.build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-n auto --dist loadgroup"
+markers = ["process: starts the worker in a process of its own, as the program does"]
 
 [tool.ruff]
 line-length = 120
@@ -58,3 +61,4 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM", "C4", "RUF"]
 "bench/tables.py" = ["RUF001"]  # the signs of real manuals
 "tests/test_formats.py" = ["E501"]
 "tests/test_latex.py" = ["E501"]
+"tests/test_robust.py" = ["E501"]

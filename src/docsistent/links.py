@@ -203,10 +203,9 @@ def _status(url: str) -> int | str:
     """HTTP status, or why there is none."""
     result: int | str = ""
     for method in ("HEAD", "GET"):  # some servers answer HEAD wrongly
-        request = urllib.request.Request(
-            urllib.parse.quote(url, safe="%/:=&?~#+!$,;'@()*[]"), method=method, headers={"User-Agent": USER_AGENT}
-        )
         try:
+            address = urllib.parse.quote(url, safe="%/:=&?~#+!$,;'@()*[]")
+            request = urllib.request.Request(address, method=method, headers={"User-Agent": USER_AGENT})
             with _open(request, timeout=15) as r:
                 return r.status
         except urllib.error.HTTPError as e:

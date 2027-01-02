@@ -27,6 +27,11 @@ def clean(text: str) -> str:
     return re.sub(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", "", text)
 
 
+def whole(text: str) -> str:
+    """Without halves of characters, which no file and no program can take. Models and file names can have them."""
+    return re.sub("[\ud800-\udfff]", "\ufffd", text)
+
+
 def join(folder: Path, target: str) -> Path:
     """A path that a document gives, which has to be relative.
 

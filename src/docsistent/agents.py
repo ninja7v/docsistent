@@ -413,14 +413,14 @@ def call(
             code, out, err = run(cmd, c.stdin, c.env, folder, TIMEOUT)
         try:
             used = agent.usage(out)
-        except (ValueError, LookupError, TypeError, AttributeError):  # other versions may report it in another way
-            used = []
+        except (ValueError, LookupError, TypeError, AttributeError, RecursionError):
+            used = []  # other versions may report it in another way
         for u in used:
             report(u)
         problem = f"{agent.command} failed: {(err.strip() or out.strip())[-400:]}"
         try:
             answer = agent.read(out, folder)
-        except (ValueError, KeyError, TypeError, AttributeError) as e:
+        except (ValueError, LookupError, TypeError, AttributeError, RecursionError) as e:
             raise failure(problem) from e
         if code or not answer:
             raise failure(problem)

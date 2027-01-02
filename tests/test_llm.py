@@ -12,6 +12,8 @@ from docsistent.models import MODELS
 
 SCHEMA = obj(x=STR)
 
+pytestmark = pytest.mark.xdist_group("anthropic")  # loading that package takes longer than all these tests
+
 
 @pytest.fixture
 def server(monkeypatch):
@@ -262,3 +264,52 @@ def test_pictures_are_refused_by_backends_that_cannot_send_them(tmp_path):
     llm = LLM("ollama", "m")
     with pytest.raises(LLMError, match="pictures cannot be sent"):
         llm.ask("s", "p", SCHEMA, images=[b"x"])
+
+
+def test_half_a_character_in_an_answer_is_replaced(monkeypatch, tmp_path):
+    """Else the report could not be written, after everything was paid for."""
+    sent = []
+    monkeypatch.setattr(LLM, "_other", lambda self, system, prompt, *a: sent.append(prompt) or {"x": "a\ud800b"})
+    llm = LLM("openai-compatible", "m", tmp_path, "http://127.0.0.1:1/v1")
+    for _ in range(2):
+        assert llm.ask("s", "file \udcff.md", SCHEMA) == {"x": "a\ufffdb"}
+    assert sent == ["file \ufffd.md"] and llm.cached == 1
+
+
+def test_an_answer_that_cannot_be_saved_is_still_used(monkeypatch, tmp_path):
+    def refuse(self, target):
+        raise PermissionError("another program reads it")
+
+    monkeypatch.setattr(LLM, "_other", lambda *a: {"x": "ok"})
+    monkeypatch.setattr("pathlib.Path.replace", refuse)
+    said = []
+    llm = LLM("openai-compatible", "m", tmp_path, "http://127.0.0.1:1/v1", log=said.append)
+    assert llm.ask("s", "p", SCHEMA) == llm.ask("s", "q", SCHEMA) == {"x": "ok"}
+    assert [x.name for x in tmp_path.iterdir()] == [".gitignore"]
+    (message,) = said  # once, as a later run pays for these answers again
+    assert "another program reads it" in message and "paid for again" in message
+
+
+@pytest.mark.parametrize("saved", ["", "{", "[]", '{"x": 1}', "null"])
+def test_a_damaged_saved_answer_is_asked_for_again(monkeypatch, tmp_path, saved):
+    asked = []
+    monkeypatch.setattr(LLM, "_other", lambda *a: asked.append(1) or {"x": "ok"})
+    llm = LLM("openai-compatible", "m", tmp_path, "http://127.0.0.1:1/v1")
+    llm.ask("s", "p", SCHEMA)
+    (file,) = tmp_path.glob("*.json")
+    file.write_text(saved, encoding="utf-8")
+    assert llm.ask("s", "p", SCHEMA) == {"x": "ok"} and len(asked) == 2
+    assert json.loads(file.read_text(encoding="utf-8")) == {"x": "ok"}
+
+
+def test_the_claude_command_that_never_ends(monkeypatch):
+    monkeypatch.setattr("docsistent.safe.shutil.which", lambda name: "/bin/claude")
+
+    def run(cmd, **more):
+        raise subprocess.TimeoutExpired(cmd, 1)
+
+    monkeypatch.setattr("docsistent.llm.subprocess.run", run)
+    llm = LLM("cli")
+    with pytest.raises(LLMError, match="timed out"):
+        llm.ask("s", "p", SCHEMA)
+    assert llm.estimated  # it may have cost something

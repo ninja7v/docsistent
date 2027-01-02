@@ -107,7 +107,7 @@ def call(
         used = prices.from_chat(data.get("usage"))
         report(used)
         text, stop = choice["message"].get("content") or "", choice.get("finish_reason")
-    except (KeyError, IndexError, TypeError) as e:
+    except (LookupError, TypeError, ValueError, ArithmeticError, AttributeError) as e:
         raise LLMError(f"{name} sent an unexpected answer: {str(data)[:300]}") from e
     if stop not in ("stop", None):
         raise LLMError(f"{name} gave no usable answer (finish reason: {stop})")
@@ -159,7 +159,7 @@ def llama(name: str, base_url: str | None, model: str | None) -> Llama | None:
             if e.code != 503 or b"Loading model" not in e.read():
                 return None
             time.sleep(WAIT)
-        except (OSError, http.client.HTTPException, ValueError, LookupError, TypeError, AttributeError):
+        except (OSError, http.client.HTTPException, ValueError, LookupError, TypeError, AttributeError, RecursionError):
             return None
     return None
 
@@ -202,7 +202,7 @@ def parameters(base_url: str | None, model: str) -> int | None:
     try:
         with open_without_redirects(req, timeout=10) as r:
             return int(json.loads(r.read())["model_info"]["general.parameter_count"])
-    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):
+    except (OSError, http.client.HTTPException, ValueError, LookupError, TypeError, ArithmeticError, RecursionError):
         return None
 
 
@@ -235,7 +235,7 @@ def odds(name: str, base_url: str | None, model: str, system: str, prompt: str) 
             word = x["token"].strip().lower()
             if word in said:
                 said[word] += math.exp(x["logprob"])
-    except (KeyError, IndexError, TypeError) as e:
+    except (LookupError, TypeError, ValueError, ArithmeticError, AttributeError) as e:
         raise NoOdds(f"{name} sent no probabilities: update the server") from e
     if not any(said.values()):
         raise NoOdds("the model answered neither yes nor no")
@@ -259,8 +259,8 @@ def _post(name: str, req: urllib.request.Request) -> dict:
             if isinstance(err, Unavailable) or attempt == 3 or not (e.code == 429 or e.code >= 500):
                 raise err from e
             after = e.headers.get("retry-after", "")
-            time.sleep(min(int(after), 120) if after.isdigit() else WAIT * 3**attempt)
-        except ValueError as e:
+            time.sleep(min(int(after), 120) if after.isascii() and after.isdigit() else WAIT * 3**attempt)
+        except (ValueError, RecursionError) as e:
             raise LLMError(f"{name} did not send JSON; check --base-url") from e
         except (TimeoutError, http.client.IncompleteRead) as e:
             raise Lost(f"{name} did not finish its answer: {e}") from e
@@ -276,5 +276,5 @@ def _message(body: bytes) -> str:
         data = data[0] if isinstance(data, list) else data
         error = data.get("error", data)
         return str(error.get("message", error) if isinstance(error, dict) else error)[:400]
-    except (ValueError, AttributeError, IndexError):
+    except (ValueError, AttributeError, IndexError, RecursionError):
         return text[:400]

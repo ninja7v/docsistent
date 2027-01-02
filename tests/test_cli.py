@@ -1,6 +1,9 @@
 import json
 import os
+import time
 from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import quote
 
 import pytest
 from test_pipeline import Fake
@@ -9,7 +12,9 @@ import docsistent.cli as cli
 from docsistent import __version__, chat
 from docsistent import prompts as P
 from docsistent.config import ConfigError, options
+from docsistent.links import BrokenLink
 from docsistent.llm import LLMError, Unavailable
+from docsistent.report import FORMATS
 
 
 def test_exit_codes(run):
@@ -231,3 +236,75 @@ def test_who_pays(monkeypatch):
     assert [chat.billed(x) for x in names] == ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "", "", "", ""]
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
     assert chat.billed("cli") == "ANTHROPIC_API_KEY"
+
+
+class Silent:
+    """A model that finds nothing."""
+
+    gives_odds, max_calls = False, None
+
+    def ask(self, system, prompt, schema, *rest, **more):
+        return {k: [] if v.get("type") == "array" else "" for k, v in schema["properties"].items()}
+
+
+def test_options_that_a_small_model_does_not_use_are_named(run):
+    code, _ = run(Silent(), "--small-model", "--model", "m", "--passes", "2", "--batch-chars", "5000")
+    assert code == 0 and "--passes, --batch-chars not used" in run.err
+    run(Silent(), "--model", "qwen:7b", "--backend", "ollama")
+    assert "taken for a small model" in run.err
+
+
+def test_what_a_check_has_cost():
+    llm = SimpleNamespace(calls=3, cached=1, cost=0.5, estimated=False, unpriced=None, tokens=[0, 0])
+    assert cli._spent(llm, time.time()) == "3 model calls, 1 from cache, 0 s, $0.50 at API list prices"
+    llm.estimated, llm.unpriced, llm.tokens = True, "m", [1200, 7]
+    said = cli._spent(llm, time.time())
+    assert "1,200 tokens read and 7 written, about $0.50" in said and "without the calls to m, whose price" in said
+
+
+def test_only_its_own_report_is_there(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    Path("d").mkdir()
+    Path("d/a.md").write_text("[x](no.md)")
+    assert cli.main(["d", "--mode", "links", "--format", "md", "-o", "d/report.md"]) == 1
+    Path("d/a.md").unlink()
+    assert cli.main(["d", "--mode", "links", "--format", "md", "-o", "d/report.md"]) == 2
+    assert "nothing to check except the report itself" in capsys.readouterr().err
+
+
+def test_a_dry_run_tells_what_is_missing_and_what_links_cost(run, tmp_path):
+    (tmp_path / "docs" / "c.pdf").write_bytes(b"damaged")
+    code, out = run(Silent(), "--dry-run", "--mode", "links")
+    assert code == 0 and "no model calls" in out and "missing from the check" in run.err
+
+
+def test_a_half_character_cannot_stop_the_report(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    Path("a.md").write_text("[x](no.md)")
+    monkeypatch.setattr(cli, "check_links", lambda docs: [BrokenLink("a.md", 1, "\ud800.md", "no\ud800")])
+    for fmt in FORMATS:
+        assert cli.main(["a.md", "--mode", "links", "--format", fmt, "-o", f"new.{fmt}.out"]) == 1
+        assert Path(f"new.{fmt}.out").read_text(encoding="utf-8")
+
+
+def test_a_file_name_that_is_no_text_is_reported_and_accepted(tmp_path, monkeypatch, capsys):
+    """As Linux gives a name in an old encoding."""
+    monkeypatch.chdir(tmp_path)
+    name = "b\udcff.md"
+    try:
+        Path(name).write_text("[x](no.md)")
+    except (OSError, UnicodeError):
+        pytest.skip("this system has no such names")
+    for fmt in FORMATS:
+        assert cli.main([".", "--mode", "links", "--format", fmt]) == 1
+    assert quote(os.fsencode(name)) in capsys.readouterr().out
+    cli.main([".", "--mode", "links", "--baseline", "b.json", "--update-baseline"])
+    assert cli.main([".", "--mode", "links", "--baseline", "b.json"]) == 0
+
+
+def test_web_addresses_are_requested_only_if_asked(run, monkeypatch):
+    asked = []
+    monkeypatch.setattr(cli, "check_urls", lambda docs, log: asked.append(len(docs)) or [])
+    run(Silent(), "--mode", "links")
+    run(Silent(), "--mode", "links", "--check-urls")
+    assert asked == [2]

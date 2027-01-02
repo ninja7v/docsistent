@@ -134,9 +134,12 @@ def _gitignored(folder: Path, files: list[Path], log=lambda msg: None) -> set[Pa
     """The files Git ignores; none without Git, outside a repository, or if the folder itself is ignored."""
     failed = False
     git = which("git")
+    around = any((p / ".git").exists() for p in (folder.resolve(), *folder.resolve().parents))
 
     def ask(repo: Path, paths: list[Path]) -> set[Path]:
         nonlocal failed
+        if repo == folder and not around:  # most folders with documents; starting Git takes longer than reading them
+            return set()
         if not git:
             failed = True
             return set()
@@ -159,7 +162,7 @@ def _gitignored(folder: Path, files: list[Path], log=lambda msg: None) -> set[Pa
         failed |= p.returncode not in (0, 1)
         return {names[x] for x in p.stdout.decode("utf-8", "surrogateescape").split("\0") if x in names}
 
-    if not files or ask(folder, [folder]):
+    if not files:
         return set()
     # Git refuses questions about files in a submodule, so each repository is asked about its own files,
     # and the one around it about the folder of the inner one.
@@ -170,13 +173,15 @@ def _gitignored(folder: Path, files: list[Path], log=lambda msg: None) -> set[Pa
             owners[directory] = directory if (directory / ".git").exists() else owner(directory.parent)
         return owners[directory]
 
-    groups: dict[Path, list[Path]] = {}
+    groups: dict[Path, list[Path]] = {folder: [folder]}
     for f in files:
         groups.setdefault(owner(f.parent), []).append(f)
     for repo in {x for x in owners.values() if x != folder}:
         groups.setdefault(owner(repo.parent), []).append(repo)
     ignored = set().union(*(ask(repo, paths) for repo, paths in groups.items()))
-    if failed and any((p / ".git").exists() for p in (folder.resolve(), *folder.resolve().parents)):
+    if folder in ignored:
+        return set()
+    if failed and around:
         log(f"Git could not say which files in {folder} it ignores, so they may be included")
 
     def hidden(x: Path) -> bool:
@@ -419,18 +424,19 @@ def _folder_docs(
             used |= hits
             if not hits:
                 others.append(f)
-    others = sorted(set(others) - (_gitignored(p, others) if gitignore else set()))
-    if others:
-        log(_unread(others, p, src))
-    if not found:
-        raise LoadError(f"no documentation files in {src}")
     kept = []
     for f in found:
         hits = excluded(exclude, f.relative_to(p).as_posix(), f.as_posix())
         used |= hits
         if not hits:
             kept.append(f)
-    ignored = _gitignored(p, kept, log) if gitignore else set()
+    ignored = _gitignored(p, others + kept, log) if gitignore else set()
+    others = sorted(f for f in others if f not in ignored)
+    if others:
+        log(_unread(others, p, src))
+    if not found:
+        raise LoadError(f"no documentation files in {src}")
+    ignored.intersection_update(kept)
     if len(kept) < len(found):
         log(f"{len(found) - len(kept)} files in {src} left out by --exclude")
     if ignored:

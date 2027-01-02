@@ -1,4 +1,9 @@
+import json
+import os
+import runpy
 import shutil
+import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -6,6 +11,30 @@ import pytest
 import docsistent.cli as cli
 from docsistent.agents import AGENTS
 from docsistent.chat import PROVIDERS
+from docsistent.formats import isolated
+
+sys.path.append(str(isolated.WORKER))  # last, as its modules have common names
+WORKER = runpy.run_path(str(isolated.WORKER / "__main__.py"))
+ONE = threading.Lock()  # in its own process, the worker has no threads
+
+
+def pytest_xdist_auto_num_workers(config):
+    """Starting the helpers takes two seconds, which is only worth it for many tests."""
+    few = config.option.keyword or (config.args_source.name == "ARGS" and len(config.args) < 4)
+    return 0 if few else min(8, os.cpu_count() or 1)
+
+
+def directly(kind, body):
+    with ONE:
+        return json.loads(WORKER["answer"](kind, body))
+
+
+@pytest.fixture(autouse=True)
+def without_a_process(request, monkeypatch):
+    """Starting the worker takes longer than most tests. Those with the mark `process` are about that, and do it."""
+
+    if not request.node.get_closest_marker("process"):
+        monkeypatch.setattr(isolated, "_ask", directly)
 
 
 @pytest.fixture(autouse=True)

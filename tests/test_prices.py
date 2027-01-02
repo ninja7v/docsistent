@@ -122,7 +122,7 @@ def test_answers_that_do_not_arrive_are_estimated(server, monkeypatch):  # noqa:
 
     class Slow(list):
         def __getitem__(self, i):
-            wait.wait(2)
+            wait.wait(1)
             return reply()
 
     server["replies"] = Slow([0])

@@ -188,7 +188,8 @@ def site():
         def do_GET(self):
             code = 404 if "gone" in self.path else 503 if "busy" in self.path else 200
             self.send_response(code)
-            self.send_header("content-type", "text/plain; charset=" + ("nonsense" if "odd" in self.path else "utf-8"))
+            kind = "image/png" if "picture" in self.path else "application/pdf" if "pdf" in self.path else "text/plain"
+            self.send_header("content-type", f"{kind}; charset=" + ("nonsense" if "odd" in self.path else "utf-8"))
             self.send_header("content-length", "99" if "cut" in self.path else "4")
             self.end_headers()
             self.wfile.write(b"text")
@@ -256,9 +257,10 @@ def test_no_call_is_larger_than_the_limit(size, compare):
     for d in docs:
         assert "".join(d.lines) == "".join(texts[d.name[:-3]])
     batches = checker.batches(docs)
-    assert max(sum(map(chars, b)) for b in batches) <= size
+    sizes = {(id(c.doc), c.start, c.end): chars(c) for b in batches for c in b}  # most come many times
+    assert max(sum(sizes[id(c.doc), c.start, c.end] for c in b) for b in batches) <= size
     for d in docs:
-        seen = {n for b in batches for c in b if c.doc is d for n in range(c.start, c.end + 1)}
+        seen = {n for doc, start, end in sizes if doc == id(d) for n in range(start, end + 1)}
         assert all(n in seen for n, x in enumerate(d.lines, 1) if x.strip())
 
 
@@ -324,3 +326,66 @@ def test_a_pdf_with_another_name_is_no_export():
     """Also on Windows, where Guide and guide are the same file."""
     files = [Path(x) for x in ("a/Guide.md", "a/guide.pdf", "a/b.md", "a/b.PDF", "b.pdf")]
     assert _exports(files) == [Path("a/b.PDF")]
+
+
+def test_odd_names_of_files_and_folders(tmp_path):
+    folder = tmp_path / "a [b] (c) #1 %20 é日本 & 'x'"
+    folder.mkdir()
+    names = ["[x].md", "a b.md", "%00.md", "é日本.MD", "x.y.z.md", "-v.md", "UPPER.RST", "#.md", "a;b&c.md"]
+    for name in names:
+        (folder / name).write_text("text", encoding="utf-8")
+    (folder / ".hidden.md").write_text("no", encoding="utf-8")
+    (folder / "~$open.docx").write_bytes(b"no")
+    (folder / "folder.md").mkdir()  # not a file
+    warnings = []
+    assert sorted(d.name for d in load([str(folder)], warnings=warnings)) == sorted(names) and not warnings
+    assert load([str(folder / "[x].md")])[0].text == "text"
+    assert len(load([str(folder), str(folder / "a b.md"), str(folder)])) == len(names)  # each once
+
+
+def test_what_git_cannot_say_is_mentioned_once(tmp_path, monkeypatch):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "a.md").write_text("text")
+    (tmp_path / "b.png").write_text("text")
+
+    def fail(*a, **k):
+        raise OSError("no")
+
+    for target, stand_in in (("which", lambda name: None), ("subprocess.run", fail)):
+        with monkeypatch.context() as m:
+            m.setattr(f"docsistent.load.{target}", stand_in)
+            said = []
+            assert len(load([str(tmp_path)], log=said.append)) == 1
+            assert sum("Git could not say" in x for x in said) == 1
+
+
+def test_git_is_not_started_without_a_repository(tmp_path, monkeypatch):
+    (tmp_path / "a.md").write_text("text")
+    monkeypatch.setattr("docsistent.load.subprocess.run", lambda *a, **k: 1 / 0)
+    assert len(load([str(tmp_path)])) == 1
+
+
+def test_a_folder_that_cannot_be_opened_does_not_cost_the_others(tmp_path, monkeypatch):
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "x.md").write_text("text")
+    scan = load_module.os.scandir
+
+    def refuse(path):
+        if Path(path).name == "a":
+            raise PermissionError("no")
+        return scan(path)
+
+    monkeypatch.setattr("docsistent.load.os.scandir", refuse)
+    assert [d.name for d in load([str(tmp_path)])] == ["b/x.md"]
+
+
+def test_pages_that_are_no_documents(site):
+    for path, why in (("/picture", "image/png, not a document"), ("/damaged.pdf", "pdf")):
+        with pytest.raises(load_module.NotADocument, match=why):
+            load_module._fetch(site + path)
+
+
+def test_repeated_words_in_a_quote():
+    doc = Doc("a", ["the limit is", "the limit is", "the limit is 5", "end"])
+    assert locate(doc, "the limit is 5", 1) == (3, 3)

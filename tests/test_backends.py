@@ -526,3 +526,65 @@ def test_actions_in_the_readme_cannot_be_changed_later():
 def test_every_backend_is_in_the_readme():
     readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
     assert all(f"`{b}`" in readme for b in BACKENDS)
+
+
+@pytest.mark.parametrize(
+    "backend, stdout, why",
+    [
+        ("antigravity", lines({"event": "result", "result": {"status": "FAILED", "error": "the model is busy"}}), None),
+        ("opencode", lines({"type": "error", "error": {"name": "no such model"}}), "no such model"),
+        ("openclaw", json.dumps({"error": "plain text"}), None),
+    ],
+)
+def test_reasons_that_agents_give_are_shown(agent, backend, stdout, why):
+    agent(stdout)
+    with pytest.raises(LLMError, match=why or "."):
+        LLM(backend).ask("s", "p", SCHEMA)
+
+
+def test_an_opencode_without_a_version(agent):
+    agent("", version="?")
+    with pytest.raises(LLMError, match="version of opencode"):
+        LLM("opencode").ask("s", "p", SCHEMA)
+
+
+@pytest.mark.parametrize("body", [b"<html>", b"", b"\xff\xfe", b"[" * 100_000])
+def test_a_server_that_is_no_api(body, monkeypatch):
+    class Answer:
+        read = staticmethod(lambda: body)
+        __enter__ = lambda self: self  # noqa: E731
+        __exit__ = lambda *a: None  # noqa: E731
+
+    monkeypatch.setattr(chat, "open_without_redirects", lambda *a, **k: Answer())
+    with pytest.raises(LLMError, match="did not send JSON"):
+        LLM("openai-compatible", "m", None, "http://127.0.0.1:1/v1").ask("s", "p", SCHEMA)
+
+
+def test_a_server_that_is_not_there(monkeypatch):
+    def refuse(*a, **k):
+        raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(chat, "open_without_redirects", refuse)
+    with pytest.raises(LLMError, match=r"cannot reach openai-compatible at http://127.0.0.1:1/v1/chat.*refused"):
+        LLM("openai-compatible", "m", None, "http://127.0.0.1:1/v1").ask("s", "p", SCHEMA)
+
+
+@pytest.mark.parametrize(
+    "body, shown",
+    [
+        (b'{"error": {"message": "no"}}', "no"),
+        (b'[{"error": "no"}]', "no"),
+        (b"[]", "[]"),
+        (b"5", "5"),
+        (b"\xff", "\ufffd"),
+    ],
+)
+def test_error_messages_of_servers(body, shown):
+    assert chat._message(body) == shown
+
+
+def test_neither_yes_nor_no_is_no_answer(server):
+    first = {"top_logprobs": [{"token": "maybe", "logprob": -0.1}]}
+    server["replies"] = [(200, {"choices": [{"message": {"content": "x"}, "logprobs": {"content": [first]}}]})]
+    with pytest.raises(LLMError, match="neither yes nor no"):
+        LLM("openai-compatible", "m", None, server["url"]).odds("s", "p")
