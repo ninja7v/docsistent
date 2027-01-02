@@ -232,7 +232,7 @@ def _crawl(
             except ValueError:  # malformed address
                 continue
             if not re.search(
-                r"\.(png|jpe?g|gif|svg|webp|pdf|docx|odt|pptx|odp|xlsx|xlsm|csv|tsv|zip|gz|js|css|xml|ico)$",
+                r"\.(png|jpe?g|gif|svg|webp|pdf|docx|odt|pptx|odp|xlsx|xlsm|ods|csv|tsv|zip|gz|js|css|xml|ico)$",
                 nxt,
                 re.IGNORECASE,
             ):

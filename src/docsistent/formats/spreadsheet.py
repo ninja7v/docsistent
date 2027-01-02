@@ -18,7 +18,7 @@ MOST_CELLS = 20_000_000  # with the empty ones between others, which a small fil
 
 
 def content(sheets: list[dict]) -> Content:
-    """From sheets as worker/workbook.py describes them."""
+    """From sheets as `sheets` in worker/workbook.py describes them."""
     lines, linemap, rows, size = [], [], [], 0
     for sheet in sheets:
         name = " ".join(sheet["name"].split())
@@ -74,16 +74,14 @@ def _row(found: dict[int, str], columns: list[int]) -> str:
     return f"| {' | '.join(found.get(k, '') for k in columns if k <= last)} |"
 
 
-class Excel(Format):
-    suffixes = (".xlsx", ".xlsm")
-    media_types = (
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "application/vnd.ms-excel.sheet.macroenabled.12",
-    )
+class Sheets(Format):
     converted = True
 
+    def __init__(self, kind: str, suffixes: tuple[str, ...], *media_types: str):
+        self.kind, self.suffixes, self.media_types = kind, suffixes, media_types
+
     def read(self, body, charset=None):
-        return content(convert("xlsx", body)["sheets"])
+        return content(convert(self.kind, body)["sheets"])
 
 
 class Separated(Format):
@@ -150,7 +148,13 @@ def _records(source: list[str], separator: str, most: int | None = None) -> list
     return out[:-1]
 
 
-EXCEL = Excel()
+EXCEL = Sheets(
+    "xlsx",
+    (".xlsx", ".xlsm"),
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.ms-excel.sheet.macroenabled.12",
+)
+ODS = Sheets("ods", (".ods",), "application/vnd.oasis.opendocument.spreadsheet")
 # In countries with decimal commas, Excel separates with semicolons.
 CSV = Separated(".csv", ";\t,|", "text/csv", "application/csv", "text/x-csv")
 TSV = Separated(".tsv", "\t;,|", "text/tab-separated-values", "text/tsv")

@@ -6,7 +6,7 @@ import posixpath
 import re
 import zipfile
 from bisect import bisect_right
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from xml.etree.ElementTree import Element, ParseError, iterparse
 from xml.sax.saxutils import escape
 
@@ -30,7 +30,7 @@ class Package:
         try:
             self.zip = zipfile.ZipFile(io.BytesIO(body))
         except zipfile.BadZipFile as e:
-            raise ValueError("not an Excel file, or a damaged one") from e
+            raise ValueError("not a spreadsheet, or a damaged one") from e
         files = self.zip.infolist()
         self.names = {x.filename.lower(): x for x in files} | {x.filename: x for x in files}
         if sum(x.file_size for x in files) > archive.MAX_UNPACKED:
@@ -39,7 +39,10 @@ class Package:
     def part(self, name: str) -> bytes:
         """Empty if it is missing."""
         found = self.names.get(name) or self.names.get(name.lower())
-        return archive.read(self.zip, found) if found else b""
+        try:
+            return archive.read(self.zip, found) if found else b""
+        except ValueError as e:
+            raise ValueError("it is too large") from e
 
     def related(self, name: str) -> dict[str, tuple[str, str]]:
         """Kind and name of the parts that a part refers to, by the name it uses for them."""
@@ -95,7 +98,7 @@ def cell(x: Element, strings: list[str]) -> str | Number:
     if kind == "inlineStr":
         return words(found["is"]) if "is" in found else ""
     if value is None:
-        if "f" not in found:
+        if "f" not in found or (kind == "str" and "v" in found):  # calculated, and the result is an empty text
             return ""
         # Programs other than Excel can leave the calculation to whoever opens the file.
         return f"={found['f'].text}" if found["f"].text else "(formula that was not calculated)"
@@ -124,12 +127,17 @@ def table(data: bytes, strings: list[str]) -> dict[int, Cells]:
                     cells[column] = content
         if cells:
             rows[row] = cells
+    spread(rows, merged)
+    return dict(sorted(rows.items()))
+
+
+def spread(rows: dict[int, Cells], merged: list[tuple[int, int, int]]) -> None:
+    """Repeat each cell over several rows, as it is about all of them. `merged` has top row, column and bottom row."""
     numbers = sorted(rows)
-    for top, column, bottom in merged:  # a cell over several rows is about each of them
+    for top, column, bottom in merged:
         if bottom > top and column in rows.get(top, ()):
             for n in numbers[bisect_right(numbers, top) : bisect_right(numbers, bottom)]:
                 rows[n].setdefault(column, rows[top][column])
-    return dict(sorted(rows.items()))
 
 
 def drawn(package: Package, sheet: str) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
@@ -204,18 +212,7 @@ def written(numbers: list[Number], style: bytes, since_1904: bool) -> dict[Numbe
     return {x: shown.get(f"n{n}", x[0]) for n, x in enumerate(numbers, 1)}
 
 
-def sheets(body: bytes) -> list[dict]:
-    """Each with its name, its rows as (number, {column: text}), and what is drawn on it."""
-    package = Package(body)
-    try:
-        return _sheets(package)
-    except ParseError as e:
-        raise ValueError(f"it is damaged: {e}") from e
-    except (LookupError, AttributeError, TypeError) as e:  # a part or an attribute that has to be there
-        raise ValueError("it is damaged") from e
-
-
-def _sheets(package: Package) -> list[dict]:
+def excel(package: Package) -> list[dict]:
     book = package.first("", "officeDocument") or "xl/workbook.xml"
     targets = package.related(book)
     strings = [words(x) for x in elements(package.part(package.first(book, "sharedStrings")), "si")]
@@ -229,14 +226,25 @@ def _sheets(package: Package) -> list[dict]:
             texts, images = drawn(package, part)
             about = {"name": x.get("name", ""), "hidden": x.get("state", "visible") != "visible"}
             found.append(about | {"rows": table(package.part(part), strings), "texts": texts, "images": images})
-    if not found:
-        raise ValueError("no sheets were found in it")
     numbers = {c: None for s in found for cells in s["rows"].values() for c in cells.values() if isinstance(c, tuple)}
     todo, style, shown = list(numbers), package.part(package.first(book, "styles")), {}
     for n in range(0, len(todo), AT_ONCE):
         shown |= written(todo[n : n + AT_ONCE], style, since_1904)
     for s in found:
         s["rows"] = [(n, {k: shown.get(c, c) for k, c in cells.items()}) for n, cells in s["rows"].items()]
+    return found
+
+
+def sheets(body: bytes, read: Callable[[Package], list[dict]] = excel) -> list[dict]:
+    """Each with its name, its rows as (number, {column: text}), and what is drawn on it."""
+    try:
+        found = read(Package(body))
+    except ParseError as e:
+        raise ValueError(f"it is damaged: {e}") from e
+    except (LookupError, AttributeError, TypeError) as e:  # a part or an attribute that has to be there
+        raise ValueError("it is damaged") from e
+    if not found:
+        raise ValueError("no sheets were found in it")
     if sum(len(x) for s in found for _, cells in s["rows"] for x in cells.values()) > archive.MAX_PART:
         raise ValueError("it has too much text")  # a small file can use the same long text in every cell
     return found

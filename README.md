@@ -127,7 +127,7 @@ Changing a file repeats the reading step for the parts it is in or is compared w
 | PDF | `.pdf` | pages |
 | Documents | Word (`.docx`), LibreOffice Writer (`.odt`) | sections |
 | Presentations | PowerPoint (`.pptx`), LibreOffice Impress (`.odp`) | slides |
-| Spreadsheets | Excel (`.xlsx`, `.xlsm`) | sheets and rows |
+| Spreadsheets | Excel (`.xlsx`, `.xlsm`), LibreOffice Calc (`.ods`) | sheets and rows |
 | Tables as text | `.csv`, `.tsv` | lines |
 
 Diagrams written as text (Mermaid, PlantUML, ASCII) are read, and with Claude also [pictures](#comparing-pictures-with-the-text).
@@ -138,7 +138,7 @@ Other file types are refused.
 
 - Running headers and footers are left out, and so are comments in LaTeX, Word, LibreOffice, PowerPoint and Excel files.
 - Tracked changes are read as if accepted. Speaker notes and hidden slides are read.
-- In spreadsheets, hidden sheets, rows and columns are read, and so are texts in shapes. Numbers are read as Excel shows them, such as 15% or 1,234.50 EUR.
+- In spreadsheets, hidden sheets, rows and columns are read, and so are texts in shapes. Numbers are read as they are shown, such as 15% or 1,234.50 EUR.
   Of a formula the saved result is read, or the formula itself if there is none. Charts, macros and the lists for drop-down cells are not read.
 - A LaTeX file is read together with the files it includes.
 - A PDF next to a file with the same name in another format is taken for its export, and left out unless you name it.

@@ -134,6 +134,11 @@ def test_every_kind_of_cell():
     assert locate(doc, "a b|c | TRUE")
 
 
+def test_formulas_with_an_empty_result():
+    empty, unknown = '<c t="str"><f>IF(A1=1,1,"")</f><v></v></c>', "<c><f>B4*2</f><v></v></c>"
+    assert filled(read(xlsx(("x", f"<row>{c('A1', 'a')}{empty}{unknown}</row>"))))[1] == "| a | =B4*2 |"
+
+
 def test_hidden_parts_are_read():
     doc = read(xlsx(("Old", row(1, "Limit", 5) + row(2, "Size", 6, hidden=True), "veryHidden", "")))
     assert filled(doc) == ["# Old (hidden)", "| Limit | 5 |", "| Size | 6 |"]
@@ -308,3 +313,143 @@ def test_tables_from_the_web():
         kind is format_of_response("text/plain", "/a.csv") is format_of_response("application/vnd.ms-excel", "/a.csv")
     )
     assert format_of_response("text/html", "/a.csv") is format_of("a.html")
+
+
+URN = "urn:oasis:names:tc:opendocument:xmlns:"
+NAMES = ("office", "text", "table", "style")
+ENCRYPTED = '<m:manifest xmlns:m="x"><m:encryption-data/></m:manifest>'
+
+
+def ods(tables, **more):
+    names = "".join(f' xmlns:{x}="{URN}{x}:1.0"' for x in NAMES)
+    names += f' xmlns:draw="{URN}drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"'
+    hidden = '<style:style style:name="h" style:family="table"><style:table-properties table:display="false"/>'
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr(
+            "content.xml",
+            f"<office:document-content{names}><office:automatic-styles>{hidden}</style:style></office:automatic-styles>"
+            f"<office:body><office:spreadsheet>{tables}</office:spreadsheet></office:body></office:document-content>",
+        )
+        for name, data in more.items():
+            z.writestr(name, data)
+    return out.getvalue()
+
+
+def sheet(*rows, name="x", more=""):
+    return f'<table:table table:name="{name}" {more}>{"".join(rows)}</table:table>'
+
+
+def line(*cells, more=""):
+    """Each cell is a text, or XML."""
+    found = (x if x.startswith("<") else cell(f"<text:p>{x}</text:p>" if x else "") for x in cells)
+    return f"<table:table-row {more}>{''.join(found)}</table:table-row>"
+
+
+def cell(content="", **attributes):
+    given = "".join(f' {k.replace("__", ":").replace("_", "-")}="{v}"' for k, v in attributes.items())
+    return f"<table:table-cell{given}>{content}</table:table-cell>"
+
+
+def test_calc_places_and_repeats():
+    empty = line(cell(table__number_columns_repeated=1024), more='table:number-rows-repeated="5"')
+    grouped = (
+        f"<table:table-row-group><table:table-rows>{line('Size', '5 GB')}</table:table-rows></table:table-row-group>"
+    )
+    wide = line(
+        "a", cell(table__number_columns_repeated=3), cell("<text:p>b</text:p>", table__number_columns_repeated=2)
+    )
+    last = line(cell(table__number_columns_repeated=1024), more='table:number-rows-repeated="1048000"')
+    doc = read(ods(sheet(line("Name", "Value"), empty, grouped, wide, last) + sheet(name="Empty")), "a.ods")
+    assert filled(doc) == ["# x", "| Name | Value |", "| Size | 5 GB |", "| a |  | b | b |"]
+    assert place(doc, "Size | 5 GB") == 'a.ods, sheet "x", row 7'
+
+
+def test_calc_cells():
+    cells = [
+        "<text:p>a<text:s/>b<text:line-break/>c <text:a>link</text:a></text:p><text:p>d</text:p>",
+        "<office:annotation><text:p>comment</text:p></office:annotation><text:p>15 %</text:p>",
+        "<text:p><text:ruby><text:ruby-base>base</text:ruby-base><text:ruby-text>aid</text:ruby-text></text:ruby></text:p>",
+    ]
+    values = [
+        cell("<text:p/>", table__formula="of:=CSC([.A1])", office__value_type="float", office__value="2.5"),
+        cell(office__value_type="percentage", office__value="0.15"),
+        cell(office__value_type="currency", office__value="12", office__currency="EUR"),
+        cell(office__value_type="date", office__date_value="2026-03-01"),
+        cell(office__value_type="time", office__time_value="PT08H30M00S"),
+        cell(office__value_type="boolean", office__boolean_value="true"),
+        cell(table__formula="of:=[.B4]*2"),
+        cell("<text:p/>", table__formula="of:=IF([.B4];1;&quot;&quot;)"),
+        "end",
+    ]
+    doc = read(ods(sheet(line(*map(cell, cells)), line(*values))), "a.ods")
+    assert filled(doc)[1:] == [
+        "| a b c link d | 15 % | base |",
+        "| 2.5 | 15% | 12 EUR | 2026-03-01 | 08:30:00 | TRUE | =[.B4]*2 | end |",
+    ]
+
+
+def test_calc_hidden_merged_and_linked():
+    covered = "<table:covered-table-cell><text:p>not shown</text:p></table:covered-table-cell>"
+    merged = cell("<text:p>Free</text:p>", table__number_rows_spanned=2)
+    rows = line(merged, "5 users") + line(covered, "1 GB", more='table:visibility="collapse"')
+    source = '<table:table-source xlink:href="b.ods"/>'
+    linked = sheet(source, line("Linked"), name="L") + sheet(source, line("Copy"), name="'file:///b.ods'#S")
+    doc = read(ods(sheet(rows, more='table:style-name="h"') + linked), "a.ods")
+    assert filled(doc) == ["# x (hidden)", "| Free | 5 users |", "| Free | 1 GB |", "# L", "Linked"]
+
+
+def test_calc_shapes_and_pictures():
+    box = "<text:p>At most <text:span>5 users.</text:span></text:p>"
+    box = f"<draw:frame><draw:text-box>{box}</draw:text-box></draw:frame>"
+    image = (
+        '<draw:frame><draw:image xlink:href="Pictures/a.svg"/><draw:image xlink:href="Pictures/a.png"/></draw:frame>'
+    )
+    chart = '<draw:frame><draw:object/><draw:image xlink:href="./ObjectReplacements/Object 1"/></draw:frame>'
+    rows = f"<table:shapes>{box}</table:shapes>{line('a')}{line('', cell(image + chart + '<text:p>b</text:p>'))}"
+    doc = read(ods(sheet(rows)), "a.ods")
+    assert place(doc, "At most 5 users.") == 'a.ods, sheet "x", row 1'
+    assert [(doc.place(doc.source_line(n)), x) for n, x in doc.images()] == [('a.ods, sheet "x", row 2', "a.svg")]
+
+
+def test_calc_text_to_the_end_of_the_sheet():
+    full = cell("<text:p>same</text:p>", table__number_columns_repeated=16384)
+    doc = read(ods(sheet(line("a"), line(full, more='table:number-rows-repeated="3"'), line("end"))), "a.ods")
+    assert place(doc, "end") == 'a.ods, sheet "x", row 5'
+    rows = line("same", more='table:number-rows-repeated="1048000"') + line("end")
+    doc = read(ods(sheet(rows)), "a.ods")
+    assert place(doc, "end") == 'a.ods, sheet "x", row 1048001' and len(doc.lines) < 1010
+
+
+@pytest.mark.parametrize(
+    "body, why",
+    [
+        (ods("", **{"META-INF/manifest.xml": ENCRYPTED}), "password"),
+        (ods(""), "no sheets"),
+        (ods(sheet()), "no text"),
+        (ods("<table:table>"), "damaged"),
+        (xlsx(("x", row(1, "a"))), "not an OpenDocument"),
+        (ods(sheet(line(*["a"] * 5000, more='table:number-rows-repeated="1000"'))), "too many cells"),
+    ],
+)
+def test_calc_files_that_cannot_be_read(body, why):
+    with pytest.raises(ValueError, match=why):
+        format_of("a.ods").read(body)
+
+
+def test_calc_repeats_that_make_no_sense():
+    rows = [
+        line("a"),
+        line("b", more='table:number-rows-repeated="-5"'),
+        line("c", more='table:number-rows-repeated="x"'),
+    ]
+    assert filled(read(ods(sheet(*rows)), "a.ods")) == ["# x", "a", "b", "c"]
+
+
+def test_a_sheet_that_is_too_large():
+    with pytest.raises(ValueError, match="it is too large"):
+        format_of("a.ods").read(ods(sheet(line("a") * 700_000)))
+
+
+def test_calc_from_the_web():
+    assert format_of_response("application/vnd.oasis.opendocument.spreadsheet", "/x") is format_of("a.ods")

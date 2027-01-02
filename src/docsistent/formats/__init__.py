@@ -12,9 +12,9 @@ from .markdown import MARKDOWN, PLAIN
 from .office import DOCX, ODP, ODT, PPTX
 from .pdf import PDF
 from .rst import RST
-from .spreadsheet import CSV, EXCEL, TSV
+from .spreadsheet import CSV, EXCEL, ODS, TSV
 
-FORMATS = (MARKDOWN, PLAIN, RST, ASCIIDOC, LATEX, HTML, PDF, DOCX, ODT, PPTX, ODP, EXCEL, CSV, TSV)
+FORMATS = (MARKDOWN, PLAIN, RST, ASCIIDOC, LATEX, HTML, PDF, DOCX, ODT, PPTX, ODP, EXCEL, ODS, CSV, TSV)
 _BY_SUFFIX = {suffix: f for f in FORMATS for suffix in f.suffixes}
 SUFFIXES = frozenset(_BY_SUFFIX)
 
