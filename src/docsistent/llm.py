@@ -170,7 +170,9 @@ def fits(data, schema: dict) -> bool:
         return isinstance(data, list) and all(fits(x, schema["items"]) for x in data)
     if kind == "integer":
         return isinstance(data, int) and not isinstance(data, bool)
-    return isinstance(data, {"string": str, "boolean": bool, "number": float}[kind])
+    if kind == "number":
+        return isinstance(data, (int, float)) and not isinstance(data, bool)
+    return isinstance(data, {"string": str, "boolean": bool}[kind])
 
 
 def parse(answer: str | dict, schema: dict) -> dict:

@@ -156,7 +156,7 @@ Other file types are refused.
   `https://example.com/docs` counts as the folder `/docs/`.
   Pages that cannot be read are listed as warnings.
 - A page on the internet cannot redirect to a server in your own network, whose text would then go to the AI provider.
-  To check such a server, give its own address.
+  To check such a server, give its own address. It cannot redirect to other servers in your network either.
 
 </details>
 

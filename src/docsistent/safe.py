@@ -71,12 +71,27 @@ def in_own_network(url: str) -> bool:
         return False
 
 
+def same_server(url: str, other: str) -> bool:
+    """Whether both are on one host and port. Another port can be another service, except for http and https."""
+
+    def server(u):
+        parts = urllib.parse.urlsplit(u)
+        usual = {"http": 80, "https": 443}.get(parts.scheme)
+        port = usual if parts.port is None else parts.port
+        return parts.hostname, "usual" if port == usual else port
+
+    try:
+        return server(url) == server(other)
+    except ValueError:
+        return False
+
+
 def _connect(address, timeout=None, source_address=None, **_) -> socket.socket:
     """Connects to the address that was checked: a second lookup of the name could give another one."""
     host, port = address
     ips = [ip for ip in _addresses(host, port) if is_public(ip)]
     if not ips:
-        raise OwnNetwork(host)
+        raise OwnNetwork(host if port in (80, 443) else f"{host}:{port}")
     for ip in ips:
         try:
             return socket.create_connection((ip, port), timeout, source_address)
@@ -106,16 +121,27 @@ def _check_proxied(req: urllib.request.Request) -> None:
         raise OwnNetwork(urllib.parse.urlsplit(req.full_url).hostname)
 
 
-class _PublicHTTP(urllib.request.HTTPHandler):
+class _Guard:
+    named: str | None = None  # an address in the own network whose server may be read, as the user named it
+
+    def may(self, url: str) -> bool:
+        return self.named is not None and same_server(url, self.named)
+
+
+class _PublicHTTP(_Guard, urllib.request.HTTPHandler):
     def http_open(self, req):
+        if self.may(req.full_url):
+            return super().http_open(req)
         if not req.has_proxy():
             return self.do_open(_PublicHTTPConnection, req)
         _check_proxied(req)
         return self.do_open(http.client.HTTPConnection, req)
 
 
-class _PublicHTTPS(urllib.request.HTTPSHandler):
+class _PublicHTTPS(_Guard, urllib.request.HTTPSHandler):
     def https_open(self, req):
+        if self.may(req.full_url):
+            return super().https_open(req)
         proxied = req.has_proxy() or req._tunnel_host
         if proxied:
             _check_proxied(req)
@@ -123,7 +149,7 @@ class _PublicHTTPS(urllib.request.HTTPSHandler):
         return self.do_open(connection, req, context=self._context)
 
 
-class PublicRedirects(urllib.request.HTTPRedirectHandler):
+class PublicRedirects(_Guard, urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         parts = urllib.parse.urlsplit(newurl)
         if parts.scheme not in ("http", "https"):  # FTP would use a connection that is not checked
@@ -132,14 +158,20 @@ class PublicRedirects(urllib.request.HTTPRedirectHandler):
             public = is_public(parts.hostname or "")
         except ValueError:  # a name, which is looked up when connecting
             public = True
-        if not public:
-            raise OwnNetwork(parts.hostname)
+        if not public and not self.may(newurl):
+            raise OwnNetwork(parts.netloc.rpartition("@")[2])
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def public_opener(redirects: type[PublicRedirects] = PublicRedirects):
-    """Like urlopen, but it never connects to the own network, wherever names and redirects lead."""
-    return urllib.request.build_opener(_PublicHTTP, _PublicHTTPS, redirects).open
+def public_opener(redirects: type[PublicRedirects] = PublicRedirects, named: str | None = None):
+    """Like urlopen, but it never connects to the own network, wherever names and redirects lead.
+
+    Except to the server of the address `named`, and to nothing else there.
+    """
+    handlers = [_PublicHTTP(), _PublicHTTPS(), redirects()]
+    for x in handlers:
+        x.named = named
+    return urllib.request.build_opener(*handlers).open
 
 
 open_public = public_opener()

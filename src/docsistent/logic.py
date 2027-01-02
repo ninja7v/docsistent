@@ -388,38 +388,61 @@ class Theory:
         """Values that no rule covers although those on both sides are covered."""
         out = []
         for x in sorted({name for r in self.rules for name, _ in r.thresholds}):
-            regions = self._regions(x, sorted({c for r in self.rules for name, c in r.thresholds if name == x}))
-            # The two halves often set different variables, so coverage is judged on
-            # every rule whose condition mentions x, whatever it concludes.
-            cover = z3.Or([r.when for r in self.rules if x in r.when_vars])
-            covered = [z3.substitute(cover, (self.z[x], self._number(x, r.value))) for r in regions]
-            reported: set[int] = set()
-            most = len(regions) - 2 if len(regions) <= MAX_REGIONS else 1
-            for size in range(1, most + 1):
-                for i in range(1, len(regions) - size):
-                    j = i + size - 1
-                    if reported & set(range(i, j + 1)):
+            # The two halves often set different variables, so first every rule whose condition mentions x counts,
+            # whatever it concludes. Then those about each variable alone: a rule about something else, such as
+            # logging at exactly 100, does not say what is small there. But it can be one of several steps, so the
+            # halves have to say opposite things.
+            about = [r for r in self.rules if x in r.when_vars]
+            found = self._gaps(x, about)
+            for y in sorted({name for r in about for name in r.then_vars}):
+                same = [r for r in about if y in r.then_vars]
+                if 1 < len(same) < len(about):
+                    found += [
+                        g for g in self._gaps(x, same, opposite=True) if not any(self._repeats(g, k) for k in found)
+                    ]
+            out += found
+        return out
+
+    def _repeats(self, gap: Conflict, known: Conflict) -> bool:
+        """Whether it is about the same statements, and values that are reported already."""
+        return set(gap.claims) <= set(known.claims) and self._sat(
+            self.parse_bool(gap.context), self.parse_bool(known.context)
+        )
+
+    def _gaps(self, x: str, rules: list[_Compiled], opposite: bool = False) -> list[Conflict]:
+        out = []
+        regions = self._regions(x, sorted({c for r in rules for name, c in r.thresholds if name == x}))
+        cover = z3.Or([r.when for r in rules])
+        covered = [z3.substitute(cover, (self.z[x], self._number(x, r.value))) for r in regions]
+        reported: set[int] = set()
+        most = len(regions) - 2 if len(regions) <= MAX_REGIONS else 1
+        for size in range(1, most + 1):
+            for i in range(1, len(regions) - size):
+                j = i + size - 1
+                if reported & set(range(i, j + 1)):
+                    continue
+                first, last = regions[i], regions[j]
+                left = [r for r in rules if (x, first.start) in r.thresholds]
+                right = [r for r in rules if (x, last.end) in r.thresholds]
+                involved = [r for r in rules if r in left or r in right]
+                if len(involved) < 2:
+                    continue
+                if opposite and all(self._sat(a.then, b.then) for a in left for b in right):
+                    continue
+                query = [z3.Not(covered[k]) for k in range(i, j + 1)]
+                query += [covered[i - 1], covered[j + 1], self.z[x] == self._number(x, first.value)]
+                if not (size == 1 and first.single):
+                    # Between two ranges about the same thing. Rules for port 80 and port 443 leave nothing out.
+                    if not any(a is not b and a.then_vars & b.then_vars for a in left for b in right):
                         continue
-                    first, last = regions[i], regions[j]
-                    left = [r for r in self.rules if (x, first.start) in r.thresholds]
-                    right = [r for r in self.rules if (x, last.end) in r.thresholds]
-                    involved = [r for r in self.rules if r in left or r in right]
-                    if len(involved) < 2:
-                        continue
-                    query = [z3.Not(covered[k]) for k in range(i, j + 1)]
-                    query += [covered[i - 1], covered[j + 1], self.z[x] == self._number(x, first.value)]
-                    if not (size == 1 and first.single):
-                        # Between two ranges about the same thing. Rules for port 80 and port 443 leave nothing out.
-                        if not any(a is not b and a.then_vars & b.then_vars for a in left for b in right):
-                            continue
-                        query += [covered[i - 2]] if regions[i - 1].single else []
-                        query += [covered[j + 2]] if regions[j + 1].single else []
-                    if self._solver(*query).check() == z3.sat:
-                        reported |= set(range(i, j + 1))
-                        names = frozenset().union(*(r.when_vars for r in involved))
-                        claims = tuple(dict.fromkeys(r.rule.claim for r in involved))
-                        context = self._between(x, first, last)
-                        out.append(Conflict("gap", claims, context, self._scenario(names, *query)))
+                    query += [covered[i - 2]] if regions[i - 1].single else []
+                    query += [covered[j + 2]] if regions[j + 1].single else []
+                if self._solver(*query).check() == z3.sat:
+                    reported |= set(range(i, j + 1))
+                    names = frozenset().union(*(r.when_vars for r in involved))
+                    claims = tuple(dict.fromkeys(r.rule.claim for r in involved))
+                    context = self._between(x, first, last)
+                    out.append(Conflict("gap", claims, context, self._scenario(names, *query)))
         return out
 
     def smt2(self, claims: tuple[str, ...], context: str = "") -> str:

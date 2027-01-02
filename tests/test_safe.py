@@ -9,10 +9,10 @@ from pathlib import Path
 import pytest
 
 from docsistent import chat, links
-from docsistent.llm import LLM, LLMError
+from docsistent.llm import LLM, LLMError, fits
 from docsistent.load import LoadError, fetch, load
 from docsistent.load import _fetch as load_page
-from docsistent.safe import is_public, public_opener, which
+from docsistent.safe import is_public, public_opener, same_server, which
 
 
 @pytest.fixture
@@ -22,7 +22,10 @@ def redirect():
 
     class Redirect(tuple):
         def to(self, target):  # None: the first server answers by itself
-            where.append(target)
+            where[:] = [target]
+
+        def only_once(self):
+            where.append("once")
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -30,7 +33,7 @@ def redirect():
             self.do_GET()
 
         def do_GET(self):
-            if self.server is second or where == [None]:
+            if self.server is second or where == [None] or ("once" in where and self.path == "/new/"):
                 got.append(self.headers.get("Authorization"))
                 self.send_response(200)
             else:
@@ -46,6 +49,7 @@ def redirect():
     first, second = (HTTPServer(("127.0.0.1", 0), Handler) for _ in range(2))
     for s in (first, second):
         threading.Thread(target=s.serve_forever, args=(0.01,), daemon=True).start()
+    Redirect.second = second.server_port
     yield Redirect((f"http://127.0.0.1:{first.server_port}", got))
     for s in (first, second):
         s.shutdown()
@@ -87,7 +91,50 @@ def test_a_page_cannot_lead_into_the_own_network(redirect, monkeypatch, target):
 
 def test_a_server_in_the_own_network_can_be_named(redirect):
     url, got = redirect
-    assert load_page(url).url and len(got) == 1
+    redirect.to(None)
+    assert load_page(url).own and len(got) == 1
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.2", "localhost", "inside.test"])
+def test_a_named_server_does_not_lead_to_others_in_the_own_network(redirect, monkeypatch, host):
+    """Neither on another port nor at another address, for pages and for pictures."""
+    url, got = redirect
+    lookup = socket.getaddrinfo
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda h, *a, **k: lookup("127.0.0.1" if h == "inside.test" else h, *a, **k)
+    )
+    redirect.to(f"http://{host}:{redirect.second}/")
+    for read in (lambda: load_page(url), lambda: fetch(f"{url}/a.png", True, 100)):
+        with pytest.raises(LoadError, match=f"{host}:{redirect.second} is in your own network"):  # the one to name
+            read()
+    assert not got
+
+
+def test_a_named_server_can_redirect_to_itself_and_to_the_internet(redirect, monkeypatch):
+    url, got = redirect
+    redirect.to(f"{url}/new/")
+    redirect.only_once()
+    page = load_page(f"{url}/old")
+    assert page.url == f"{url}/new/" and page.own and len(got) == 1
+    redirect.to(f"http://127.0.0.1:{redirect.second}/")
+    monkeypatch.setattr("docsistent.safe.is_public", lambda ip: True)
+    assert not load_page(url, True).own  # so that its pictures cannot lead back inside
+
+
+@pytest.mark.parametrize(
+    "a, b, same",
+    [
+        ("http://wiki/a", "https://WIKI/b", True),
+        ("http://wiki:80/", "http://wiki/", True),
+        ("http://wiki:8080/", "http://wiki:8080/x", True),
+        ("http://wiki/", "http://wiki:8080/", False),
+        ("http://wiki/", "http://wiki:0/", False),
+        ("http://wiki/", "http://wiki.evil.org/", False),
+        ("http://wiki/", "http://wiki:port/", False),
+    ],
+)
+def test_same_server(a, b, same):
+    assert same_server(a, b) == same
 
 
 @pytest.mark.parametrize(
@@ -186,3 +233,8 @@ def test_documents_cannot_make_windows_log_in_to_a_server(name, text, tmp_path, 
         monkeypatch.setattr(Path, method, spied(getattr(Path, method)))
     links.check_links(load([str(tmp_path / name)]))
     assert touched and not [x for x in touched if "server" in x]
+
+
+@pytest.mark.parametrize("value, good", [(1, True), (1.5, True), (True, False), ("1", False), (None, False)])
+def test_numbers_in_answers(value, good):
+    assert fits({"odds": value}, {"type": "object", "properties": {"odds": {"type": "number"}}}) == good

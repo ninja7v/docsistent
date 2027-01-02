@@ -163,6 +163,26 @@ def test_gaps_agree_with_trying_every_value():
         assert {g.context for g in found} == holes, [r.when for r in rules]
 
 
+def test_a_rule_about_something_else_does_not_cover_a_gap():
+    vs = [Var("n", "int"), Var("small", "bool"), Var("logged", "bool"), Var("kept", "bool")]
+    halves = [Rule("a", "n < 100", "small"), Rule("b", "n > 100", "not small")]
+    (g,) = Theory(vs, [*halves, Rule("c", "n == 100", "logged")]).gaps()
+    assert g.claims == ("a", "b") and g.context == "n == 100" and g.scenario == {"n": "100"}
+    (g,) = Theory(vs, [*halves, Rule("c", "n > 50", "logged")]).gaps()
+    assert g.claims == ("a", "b") and g.context == "n == 100"
+    assert not Theory(vs, [*halves, Rule("c", "n == 100", "logged and not small")]).gaps()
+    # Once, although it is a gap for everything together and for each of them.
+    more = [Rule("c", "n < 100", "logged"), Rule("d", "n > 100", "not logged"), Rule("e", "n > 7", "kept")]
+    assert [g.claims for g in Theory(vs, [*halves, *more[:2]]).gaps()] == [("a", "b", "c", "d")]
+    assert {g.claims for g in Theory(vs, [*halves, *more]).gaps()} == {("a", "b"), ("c", "d")}
+
+
+def test_steps_that_set_different_variables_leave_no_gap():
+    vs = [Var("n", "int"), Var("cached", "bool"), Var("moved", "bool")]
+    steps = [Rule("a", "200 <= n <= 299", "cached"), Rule("b", "300 <= n <= 399", "moved")]
+    assert not Theory(vs, [*steps, Rule("c", "400 <= n <= 499", "cached")]).gaps()
+
+
 def test_a_clash_in_one_situation_does_not_hide_another():
     vs = [Var("tls", "bool"), Var("production", "bool"), Var("port", "int")]
     got = kinds(vs, ("tls", "port == 443"), ("True", "not tls"), ("production", "tls"))

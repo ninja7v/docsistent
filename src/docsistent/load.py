@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .document import Doc
 from .formats import MAIL, SUFFIXES, format_of, format_of_response
-from .safe import OwnNetwork, in_own_network, open_public, which
+from .safe import OwnNetwork, in_own_network, open_public, public_opener, same_server, which
 
 SKIP_DIRS = {"node_modules", "__pycache__", "venv", "site-packages"}
 USER_AGENT = "Mozilla/5.0 (compatible; docsistent)"
@@ -55,15 +55,15 @@ def _ascii_url(url: str) -> str:
 def fetch(url: str, own: bool, limit: int) -> tuple[bytes, str, str | None, str]:
     """(content, media type, charset, final address).
 
-    `own` says that the user named a server in their own network. Only then may anything in there be read:
-    a site on the internet could redirect to it, and the content would go to the AI provider.
+    `own` says that the user named this server in their own network. Nothing else in there is read:
+    any site could redirect to it, and the content would go to the AI provider.
     """
     m = re.match(r"https://github\.com/([^/]+/[^/]+)/blob/(.+)", url)
     target = f"https://raw.githubusercontent.com/{m[1]}/{m[2]}" if m else url
     received = 0
     try:
         req = urllib.request.Request(_ascii_url(target), headers={"User-Agent": USER_AGENT})
-        with (urllib.request.urlopen if own else open_public)(req, timeout=30) as r:
+        with (public_opener(named=req.full_url) if own else open_public)(req, timeout=30) as r:
             received = limit + 1  # at most: a connection that breaks does not tell
             body, ctype, final = r.read(limit + 1), r.headers.get_content_type(), r.geturl()
             charset = r.headers.get_content_charset()
@@ -91,7 +91,7 @@ def _fetch(url: str, own: bool | None = None) -> Doc:
         c = kind.read(body, charset)
     except ValueError as e:
         raise NotADocument(f"{url}: {e}") from e
-    return Doc(url, url=final, own=own, **vars(c))
+    return Doc(url, url=final, own=own and same_server(final, url), **vars(c))
 
 
 def _folder(url: str) -> tuple[str, str]:
@@ -224,6 +224,7 @@ def _crawl(
             new_host, new_folder = _folder(final)
             if new_host != host or not new_folder.startswith(folder):
                 host, folder = new_host, new_folder
+            own = own and same_server(final, url)
         elif not inside(final) or (final != current and (final in seen or unwanted(final))):
             continue
         seen.add(final)
