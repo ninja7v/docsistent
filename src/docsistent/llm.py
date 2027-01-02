@@ -26,6 +26,7 @@ SECOND_READER = "claude-sonnet-5-6"
 # which finds more that way, and Claude Haiku 5.5, which finds less. So where this changes is a guess.
 SMALL = 15_000_000_000
 READ_CHARS = 600_000  # what is read at once, if nothing better is known
+BILLED_CHARS = 1_000_000  # sent for reading, about 300,000 tokens: more than this can cost several dollars
 OLLAMA_CHARS = 40_000  # what a small model can read on an ordinary computer
 ANTIGRAVITY_CHARS = 150_000  # below agents.ANTIGRAVITY_BYTES, with room for the instructions and for accents
 CHARS_PER_TOKEN = 1.5  # English has 2.5 to 4, but tables and code have fewer, and the answer needs room too
@@ -276,7 +277,9 @@ class LLM:
             self.calls += 1
         if file:
             file.parent.mkdir(parents=True, exist_ok=True)
-            (file.parent / ".gitignore").write_text("*\n")  # answers quote the documents
+            ignore = file.parent / ".gitignore"  # answers quote the documents
+            if not ignore.exists():
+                ignore.write_text("*\n")
             tmp = file.with_suffix(f".{threading.get_ident()}.tmp")
             tmp.write_text(json.dumps(data), encoding="utf-8")
             tmp.replace(file)
@@ -449,10 +452,7 @@ class LLM:
             out = json.loads((p.stdout.strip().splitlines() or [""])[-1] if images else p.stdout)
         except ValueError as e:
             raise LLMError(f"claude failed: {(p.stderr or p.stdout).strip()[:400]}") from e
-        with self._lock:
-            cost = out.get("total_cost_usd") or 0
-            self.cost += cost
-            self.stage_cost[stage] = self.stage_cost.get(stage, 0) + cost
+        self._charge(stage, Usage(0, 0, cost=out.get("total_cost_usd") or 0))
         if out.get("is_error") or not isinstance(out.get("structured_output"), dict):
             why = str(out.get("result"))[:400]
             stop = re.search(r"hit your .*limit|usage limit|credit balance|/login|authenticat", why, re.I)

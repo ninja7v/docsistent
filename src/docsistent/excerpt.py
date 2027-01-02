@@ -14,6 +14,8 @@ CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u200e\u200f\u202a-\u202e
 
 def columns(text: str) -> int:
     """How wide a terminal or a fixed-width font shows it."""
+    if text.isascii() and text.isprintable():
+        return len(text)
     return sum(
         0 if unicodedata.category(x) in ("Mn", "Me", "Cf") else 2 if unicodedata.east_asian_width(x) in "WF" else 1
         for x in text
@@ -39,6 +41,8 @@ def _cuts(text: str, start: int, end: int) -> bool:
 
 def rows(line: str) -> list[tuple[int, int]]:
     """The parts of a line that fit in the width, cut between words where possible."""
+    if len(line) <= WIDTH and line.isascii():
+        return [(0, len(line))]
     out, start, size, space = [], 0, 0, 0
     for i, x in enumerate(line):
         size += columns(x)

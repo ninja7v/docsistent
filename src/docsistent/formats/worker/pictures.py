@@ -228,7 +228,7 @@ def joined(boxes: list[tuple], page) -> list[tuple]:
         for x in range(a, c + 1):
             for y in range(b, d + 1):
                 for near in ((x, y), (x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
-                    if near in grid:
+                    if grid.get(near, n) != n:
                         owner[root(grid[near])] = root(n)
                 grid[x, y] = n
     groups: dict[int, list] = {}
@@ -242,7 +242,8 @@ def joined(boxes: list[tuple], page) -> list[tuple]:
 
 
 def within(inner, outer) -> bool:
-    return all(inner[i] >= outer[i] - 1 for i in (0, 1)) and all(inner[i] <= outer[i] + 1 for i in (2, 3))
+    a, b, c, d = inner  # written out, as it is asked millions of times
+    return a >= outer[0] - 1 and b >= outer[1] - 1 and c <= outer[2] + 1 and d <= outer[3] + 1
 
 
 def overlap(a, b) -> float:

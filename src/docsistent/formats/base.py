@@ -113,9 +113,9 @@ def decode(body: bytes, declared: str | None = None) -> str:
 
 def unfenced(lines: list[str], fence_pattern: str, first: int = 0) -> Iterator[tuple[int, str]]:
     """(index, line) for every line outside code blocks."""
-    fence = None
+    fence, match = None, re.compile(fence_pattern).match
     for i in range(first, len(lines)):
-        mark = re.match(fence_pattern, lines[i])
+        mark = match(lines[i])
         if fence:
             if mark and mark[1][0] == fence[0] and len(mark[1]) >= len(fence) and not mark[2].strip():
                 fence = None
@@ -126,10 +126,9 @@ def unfenced(lines: list[str], fence_pattern: str, first: int = 0) -> Iterator[t
 
 
 def prefixed_headings(prose: Iterable[tuple[int, str]], marks: str) -> list[Heading]:
-    out = []
+    out, signs, match = [], tuple(marks), re.compile(rf"([{marks}]{{1,6}})\s+(\S.*)").match
     for i, line in prose:
-        m = re.match(rf"([{marks}]{{1,6}})\s+(\S.*)", line)
-        if m:
+        if line.startswith(signs) and (m := match(line)):
             title = m[2].rstrip()
             bare = title.rstrip(m[1][0])  # "## Title ##", but not "# C#"
             out.append((i + 1, len(m[1]), bare.rstrip() if bare[-1:].isspace() else title))
@@ -140,8 +139,9 @@ def underlined_headings(lines: list[str], prose: Iterable[tuple[int, str]], unde
     """Titles with a line below, and perhaps above. The levels follow the order of first use."""
     out = []
     order: list[tuple[str, bool]] = []
+    drawn = re.compile(underline).fullmatch
     for i, line in prose:
-        if not i or not re.fullmatch(underline, line):
+        if not i or line[:1].isalnum() or not drawn(line):
             continue
         title, above = lines[i - 1].strip(), lines[i - 2].strip() if i > 1 else ""
         if not title or title.startswith(("|", "-", "*", ">")):

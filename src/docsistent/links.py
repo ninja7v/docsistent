@@ -56,6 +56,8 @@ FILE_SUFFIXES = (SUFFIXES - {".html"}) | {
     ".sql",
     ".css",
 }
+PAGE_SUFFIXES = FILE_SUFFIXES | {".html"}
+ELSEWHERE = re.compile(r"[a-z][a-z0-9+.\-]*:|//|/|\{", re.I)  # an address, a path of the site, or a template
 
 
 @dataclass
@@ -89,7 +91,7 @@ def _page(path: Path, target: str) -> bool | None:
 
 def _source(dest: Path) -> Path | None:
     """The source file of a page that is linked by its extensionless or .html route."""
-    if dest.suffix.lower() in FILE_SUFFIXES | {".html"}:
+    if dest.suffix.lower() in PAGE_SUFFIXES:
         pages = [dest.with_suffix(x) for x in (".md", ".rst", ".adoc")]
     else:
         pages = [Path(f"{dest}{x}") for x in (".md", ".rst", ".adoc")]
@@ -143,7 +145,7 @@ def check_links(docs: list[Doc]) -> list[BrokenLink]:
                 if doc.include(target) is None:
                     out.append(BrokenLink(doc.name, n, target, "file does not exist"))
                 continue
-            if re.match(r"[a-z][a-z0-9+.\-]*:|//|/|\{", target, re.I):
+            if ELSEWHERE.match(target):
                 continue
             file, _, frag = target.partition("#")
             file = urllib.parse.unquote(file.split("?")[0])

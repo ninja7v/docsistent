@@ -1,13 +1,15 @@
 import random
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import pytest
 
 from docsistent import load as load_module
 from docsistent.document import Doc, chunk, locate, width, wrapped
 from docsistent.links import check_links
-from docsistent.load import LoadError, load
+from docsistent.load import LoadError, _exports, load
 from docsistent.pipeline import Checker, chars
 
 
@@ -300,3 +302,25 @@ def test_files_that_are_not_read_are_mentioned(tmp_path):
     with pytest.raises(LoadError, match="no documentation files"):
         load([str(tmp_path)], log=said.append)
     assert said  # which tells why
+
+
+def test_ctrl_c_leaves_out_the_files_that_wait(tmp_path, monkeypatch):
+    for n in range(200):
+        (tmp_path / f"{n:03}.md").write_text("text")
+    started = []
+
+    def stopped(path, *_):
+        started.append(path)
+        time.sleep(0.01)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("docsistent.load._read", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        load([str(tmp_path)])
+    assert len(started) < 100
+
+
+def test_a_pdf_with_another_name_is_no_export():
+    """Also on Windows, where Guide and guide are the same file."""
+    files = [Path(x) for x in ("a/Guide.md", "a/guide.pdf", "a/b.md", "a/b.PDF", "b.pdf")]
+    assert _exports(files) == [Path("a/b.PDF")]

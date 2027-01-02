@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.client
 import os
@@ -12,6 +13,7 @@ import urllib.parse
 import urllib.request
 from collections import Counter, deque
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatchcase
 from itertools import chain, count
 from pathlib import Path
@@ -24,6 +26,7 @@ SKIP_DIRS = {"node_modules", "__pycache__", "venv", "site-packages"}
 USER_AGENT = "Mozilla/5.0 (compatible; docsistent)"
 
 
+AT_ONCE = min(6, os.cpu_count() or 1)  # files that are converted; each can need much memory
 MAX_PAGE = 50_000_000  # bytes
 NAMED, KINDS = 10, 15  # files that are named when they are not read, and otherwise kinds of them
 SYSTEM_FILES = {"desktop.ini", "thumbs.db"}  # made by Windows
@@ -256,6 +259,23 @@ def _read(path: Path, name: str, root: Path | None = None, exclude: Iterable[str
     return Doc(name, path=path, root=root, exclude=tuple(exclude), **vars(c))
 
 
+def _read_all(files: list[Path], folder: Path, src: str, exclude: Iterable[str]) -> list[Doc | LoadError]:
+    """Several at once, as most formats are converted in a process of their own."""
+    root, real = _project(folder), folder.resolve()
+
+    def one(f: Path) -> Doc | LoadError:
+        if not f.resolve().is_relative_to(real):
+            # In somebody else's folder this could be any file of this computer.
+            return LoadError(f"{f} is a link to a place outside {src}")
+        try:
+            return _read(f, f.relative_to(folder).as_posix(), root, exclude)
+        except LoadError as e:
+            return e
+
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        return list(pool.map(one, files))  # in here, so that Ctrl+C leaves out those that wait
+
+
 def _project(folder: Path) -> Path:
     """The Git repository around a folder, and otherwise the folder itself."""
     folder, home = folder.resolve(), Path.home().resolve()
@@ -278,9 +298,30 @@ def _unread(files: list[Path], folder: Path, src: str) -> str:
     return f"{start}: {', '.join(shown)}"
 
 
-def _has_source(pdf: Path, files: list[Path]) -> bool:
+def _exports(files: list[Path]) -> list[Path]:
+    """The PDFs that were probably made from another of these files."""
     other = (".pdf", *TABLES, *MAIL.suffixes)  # a PDF is hardly an export of these
-    return any(f.stem == pdf.stem and f.parent == pdf.parent and f.suffix.lower() not in other for f in files)
+    sources = {(f.parent, f.stem) for f in files if f.suffix.lower() not in other}
+    return [f for f in files if f.suffix.lower() == ".pdf" and (f.parent, f.stem) in sources]
+
+
+def _walk(folder: Path) -> list[Path]:
+    """All files in it, sorted, without looking into what is skipped, which can be most of a project."""
+    found, folders = [], [folder]
+    while folders:
+        here = folders.pop()
+        try:
+            with os.scandir(here) as entries:
+                inside = [x for x in entries if not x.name.startswith(".") and x.name not in SKIP_DIRS]
+        except OSError:  # no permission
+            continue
+        for x in inside:
+            with contextlib.suppress(OSError):  # such as a link to itself
+                if x.is_dir(follow_symlinks=False):
+                    folders.append(here / x.name)
+                elif x.is_file():
+                    found.append(here / x.name)
+    return sorted(found)
 
 
 def _with_includes(path: Path, warnings: list[str], exclude: Iterable[str], used: set[str]) -> list[Doc]:
@@ -363,6 +404,58 @@ def _with_attachments(docs: list[Doc], log, warnings: list[str], exclude: Iterab
     return [x for d in docs for x in attached(d)]
 
 
+def _folder_docs(
+    p: Path, src: str, warnings: list[str], log, exclude: Iterable[str], used: set[str], gitignore: bool
+) -> list[Doc]:
+    """The documents in a folder, which the user gave as `src`."""
+    docs: list[Doc] = []
+    # ~$ is the mark of Word and Excel for a document that is open
+    present = [f for f in _walk(p) if not f.name.startswith("~$")]
+    found = [f for f in present if f.suffix.lower() in SUFFIXES]
+    others = []
+    for f in present:
+        if f.suffix.lower() not in SUFFIXES and f.name.lower() not in SYSTEM_FILES:
+            hits = excluded(exclude, f.relative_to(p).as_posix(), f.as_posix())
+            used |= hits
+            if not hits:
+                others.append(f)
+    others = sorted(set(others) - (_gitignored(p, others) if gitignore else set()))
+    if others:
+        log(_unread(others, p, src))
+    if not found:
+        raise LoadError(f"no documentation files in {src}")
+    kept = []
+    for f in found:
+        hits = excluded(exclude, f.relative_to(p).as_posix(), f.as_posix())
+        used |= hits
+        if not hits:
+            kept.append(f)
+    ignored = _gitignored(p, kept, log) if gitignore else set()
+    if len(kept) < len(found):
+        log(f"{len(found) - len(kept)} files in {src} left out by --exclude")
+    if ignored:
+        log(f"{len(ignored)} files in {src} left out because Git ignores them (--no-gitignore reads them)")
+    found = [f for f in kept if f not in ignored]
+    exports = _exports(found)
+    for f in exports:
+        log(f"{f} left out: there is a file with the same name in another format, probably its source")
+    data = [f for f in found if f.suffix.lower() in TABLES and f.stat().st_size > MAX_TABLE]
+    for f in data:
+        log(f"{f} left out: a table of {f.stat().st_size:,} bytes is probably data. Name the file to read it")
+    left_out = {*exports, *data}
+    found = [f for f in found if f not in left_out]
+    if not found:
+        raise LoadError(f"every documentation file in {src} is left out: excluded, ignored by Git or a large table")
+    for f, doc in zip(found, _read_all(found, p, src, exclude), strict=True):
+        if isinstance(doc, Doc):
+            docs.append(doc)
+        elif str(doc).endswith("not a mail"):  # other programs use these endings too, such as ROS for robots
+            log(f"{f} left out: not a mail")
+        else:
+            warnings.append(f"a file is missing from the check: {doc}")
+    return docs
+
+
 def load(
     sources: list[str],
     crawl: int = 1,
@@ -381,62 +474,7 @@ def load(
             continue
         p = Path(src)
         if p.is_dir():
-            present = sorted(
-                f
-                for f in p.rglob("*")
-                if f.is_file()
-                and not f.name.startswith("~$")  # the mark of Word and Excel for a document that is open
-                and not any(x.startswith(".") or x in SKIP_DIRS for x in f.relative_to(p).parts)
-            )
-            found = [f for f in present if f.suffix.lower() in SUFFIXES]
-            others = []
-            for f in present:
-                if f.suffix.lower() not in SUFFIXES and f.name.lower() not in SYSTEM_FILES:
-                    hits = excluded(exclude, f.relative_to(p).as_posix(), f.as_posix())
-                    used |= hits
-                    if not hits:
-                        others.append(f)
-            others = sorted(set(others) - (_gitignored(p, others) if gitignore else set()))
-            if others:
-                log(_unread(others, p, src))
-            if not found:
-                raise LoadError(f"no documentation files in {src}")
-            kept = []
-            for f in found:
-                hits = excluded(exclude, f.relative_to(p).as_posix(), f.as_posix())
-                used |= hits
-                if not hits:
-                    kept.append(f)
-            ignored = _gitignored(p, kept, log) if gitignore else set()
-            if len(kept) < len(found):
-                log(f"{len(found) - len(kept)} files in {src} left out by --exclude")
-            if ignored:
-                log(f"{len(ignored)} files in {src} left out because Git ignores them (--no-gitignore reads them)")
-            found = [f for f in kept if f not in ignored]
-            exports = {f for f in found if f.suffix.lower() == ".pdf" and _has_source(f, found)}
-            for f in sorted(exports):
-                log(f"{f} left out: there is a file with the same name in another format, probably its source")
-            data = {f for f in found if f.suffix.lower() in TABLES and f.stat().st_size > MAX_TABLE}
-            for f in sorted(data):
-                log(f"{f} left out: a table of {f.stat().st_size:,} bytes is probably data. Name the file to read it")
-            found = [f for f in found if f not in exports | data]
-            if not found:
-                raise LoadError(
-                    f"every documentation file in {src} is left out: excluded, ignored by Git or a large table"
-                )
-            root = _project(p)
-            for f in found:
-                if not f.resolve().is_relative_to(p.resolve()):
-                    # In somebody else's folder this could be any file of this computer.
-                    warnings.append(f"a file is missing from the check: {f} is a link to a place outside {src}")
-                    continue
-                try:
-                    docs.append(_read(f, f.relative_to(p).as_posix(), root, exclude))
-                except LoadError as e:
-                    if str(e).endswith("not a mail"):  # other programs use these endings too, such as ROS for robots
-                        log(f"{f} left out: not a mail")
-                    else:
-                        warnings.append(f"a file is missing from the check: {e}")
+            docs += _folder_docs(p, src, warnings, log, exclude, used, gitignore)
         elif p.is_file():
             docs += _with_includes(p, warnings, exclude, used)
         else:

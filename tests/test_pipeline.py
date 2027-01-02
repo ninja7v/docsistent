@@ -583,3 +583,11 @@ def test_reports_for_people_have_icons_and_the_others_do_not():
     assert all(FORMATS[x](Result(docs, findings=found)).isascii() for x in ("json", "sarif"))
     assert "✅ 1 documents" in FORMATS["text"](Result(docs))
     assert "✅" not in FORMATS["text"](Result(docs, warnings=["incomplete"]))
+
+
+def test_words_are_in_the_same_order_in_every_run():
+    """Else the sums differ in the last digit, other excerpts are chosen, and saved answers are not found again."""
+    index = Index([Doc("limits.md", ["# Upload limits", "", "Every customer can upload twenty large files a day."])])
+    for bag in index.bags:
+        own = [t for t, v in bag.items() if v == 1]
+        assert own == sorted(own) and len(own) > 3

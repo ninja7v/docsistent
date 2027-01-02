@@ -13,6 +13,7 @@ import re
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Iterator
+from heapq import nsmallest
 from itertools import accumulate, combinations, takewhile
 from typing import NamedTuple
 
@@ -53,7 +54,10 @@ class Suspicion(NamedTuple):
 def statements(docs: list[Doc]) -> list[Statement]:
     """Every sentence, or line of a list or table. Without titles and other scraps."""
     return [
-        s for d in docs for s in sentences(d) if len(WORD.findall(s.text)) > 3 or len("".join(CJK.findall(s.text))) > 5
+        s
+        for d in docs
+        for s in sentences(d)
+        if len(WORD.findall(s.text)) > 3 or (not s.text.isascii() and len("".join(CJK.findall(s.text))) > 5)
     ]
 
 
@@ -73,10 +77,10 @@ def sentences(doc: Doc) -> list[Statement]:
 
 def _paragraphs(lines: list[str]) -> Iterator[tuple[int, list[str]]]:
     """Lines that belong together, with the number of the first. Most are alone: only cut sentences are joined."""
-    start, some, code, width = 1, [], False, 0
+    start, some, code, width, empty = 1, [], False, 0, True  # whether the line before is
     for n, line in enumerate(lines, 1):
         fence = bool(FENCE.match(line))
-        if not lines[n - 2].strip() or n == 1:  # the longest line up to the next empty one
+        if empty:  # the longest line up to the next empty one
             width = max(map(len, takewhile(str.strip, lines[n - 1 :])), default=0)
         if some and (code or fence or BLOCK.match(line) or not _cut(some[-1].strip(), line.strip(), width)):
             yield start, some
@@ -85,6 +89,7 @@ def _paragraphs(lines: list[str]) -> Iterator[tuple[int, list[str]]]:
             start = n
         some.append(line.strip() if some else line)
         code ^= fence
+        empty = not line.strip()
     if some:
         yield start, some
 
@@ -98,8 +103,10 @@ def _cut(line: str, after: str, width: int) -> bool:
 
 
 def _words(text: str) -> set[str]:
-    signs = {x[n : n + 2] for x in CJK.findall(text) for n in range(len(x) - 1)}
-    return terms(text) | set(NUMBER.findall(text)) | signs
+    found = terms(text).union(NUMBER.findall(text))
+    if not text.isascii():
+        found |= {x[n : n + 2] for x in CJK.findall(text) for n in range(len(x) - 1)}
+    return found
 
 
 def pairs(said: list[Statement], nearest: int = NEAREST) -> list[tuple[int, int]]:
@@ -108,7 +115,7 @@ def pairs(said: list[Statement], nearest: int = NEAREST) -> list[tuple[int, int]
     bags = [_words(said[n].text) for n in places]
     count = Counter(t for bag in bags for t in bag)
     weight = {t: math.log(1 + len(bags) / n) ** 2 for t, n in count.items()}
-    size = [math.sqrt(sum(weight[t] for t in bag)) or 1.0 for bag in bags]
+    size = [math.sqrt(math.fsum(weight[t] for t in bag)) or 1.0 for bag in bags]
     where = defaultdict(list)
     for n, bag in enumerate(bags):
         for t in bag:
@@ -120,9 +127,11 @@ def pairs(said: list[Statement], nearest: int = NEAREST) -> list[tuple[int, int]
             left -= count[t]
             if left < 0:
                 break
+            w = weight[t]
             for b in where[t]:
-                alike[b] += weight[t]
-        for b in sorted((b for b in alike if b != a), key=lambda b: (-alike[b] / size[b], b))[:nearest]:
+                alike[b] += w
+        alike.pop(a, None)
+        for _, b in nsmallest(nearest, [(-x / size[b], b) for b, x in alike.items()]):
             x, y = sorted((places[a], places[b]))
             found[x, y] = alike[b] / size[a] / size[b]
     return sorted(found, key=lambda p: (-found[p], p))

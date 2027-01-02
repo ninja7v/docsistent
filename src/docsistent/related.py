@@ -10,7 +10,9 @@ import math
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable
+from functools import lru_cache
 from heapq import nlargest
+from itertools import chain
 
 from .document import Chunk, Doc, chunk
 
@@ -24,27 +26,29 @@ COPY_RANK = 10  # places that every further copy of a match is moved back
 MARGIN = 40  # characters that show where an excerpt comes from
 WORD = re.compile(r"[^\W\d_]+(?:[_.\-][^\W\d_]+)*")
 PART = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[^\W\d_A-Za-z]+")
+ENDING = re.compile(r"(ies|ing|ed|es|s|e|y)$")
 
 
 def terms(text: str) -> set[str]:
     """Words, and the parts of names such as max_retries or maxRetries. Not numbers: documents disagree about those."""
-    out = set()
-    for word in WORD.findall(text):
-        parts = [x.lower() for x in PART.findall(word)]
-        out.update(stem(x) for x in parts if len(x) > 2 or not x.isascii())
-        if len(parts) > 1:
-            out.add("_".join(parts))
-    return out
+    return set().union(*map(_terms, set(WORD.findall(text))))
+
+
+@lru_cache(100_000)  # texts use the same words again and again
+def _terms(word: str) -> tuple[str, ...]:
+    parts = [x.lower() for x in PART.findall(word)]
+    whole = ("_".join(parts),) if len(parts) > 1 else ()
+    return (*(stem(x) for x in parts if len(x) > 2 or not x.isascii()), *whole)
 
 
 def stem(word: str) -> str:
     """Roughly, so that connection and connections, or expire and expires, are the same."""
-    return re.sub(r"(ies|ing|ed|es|s|e|y)$", "", word) if word.isascii() and len(word) > 4 else word
+    return ENDING.sub("", word) if word.isascii() and len(word) > 4 else word
 
 
 def excerpts(doc: Doc) -> list[tuple[Chunk, str]]:
     """The whole document in small pieces, each with its headings."""
-    headings = {n: (level, title) for n, level, title in doc.markup.headings(doc.lines)}
+    headings = {n: (level, title) for n, level, title in doc.headings}
     out, path, start, size = [], [], 0, 0
 
     def close(end):
@@ -72,18 +76,24 @@ class Index:
         self.texts: list[str] = []
         self.of: dict[int, list[int]] = defaultdict(list)  # excerpts by document
         for doc in docs:
+            about: dict[str, list[str]] = {}  # the words of each heading
             for c, heading in excerpts(doc):
                 text = " ".join(x.strip() for x in doc.lines[c.start - 1 : c.end])
-                bag = dict.fromkeys(terms(text), 1.0)
-                for t in terms(f"{heading} {doc.name}"):
+                bag = dict.fromkeys(sorted(terms(text)), 1.0)  # sorted, as sets have another order in each run
+                if heading not in about:
+                    about[heading] = sorted(terms(f"{heading} {doc.name}"))
+                for t in about[heading]:
                     bag.setdefault(t, CONTEXT)
                 self.of[id(doc)].append(len(self.chunks))
                 self.chunks.append(c)
                 self.bags.append(bag)
                 self.texts.append(text)
-        self.count = Counter(t for b in self.bags for t in b)
-        self.weight = {t: math.log(1 + len(self.bags) / n) for t, n in self.count.items()}
-        self.size = [math.sqrt(sum((self.weight[t] * v) ** 2 for t, v in b.items())) or 1.0 for b in self.bags]
+        self.words = [frozenset(b) for b in self.bags]
+        self.count = Counter(chain.from_iterable(self.bags))
+        weight = {t: math.log(1 + len(self.bags) / n) for t, n in self.count.items()}
+        self.size = [math.sqrt(sum([(weight[t] * v) ** 2 for t, v in b.items()])) or 1.0 for b in self.bags]
+        self.root = [x**0.5 for x in self.size]
+        self.square = {t: w**2 for t, w in weight.items()}
         self.where: dict[str, list[int]] = defaultdict(list)
         for n, bag in enumerate(self.bags):
             for t in bag:
@@ -91,28 +101,34 @@ class Index:
 
     def like(self, n: int, without: set[int]) -> list[tuple[int, float, int]]:
         """(rank, likeness, excerpt), the most alike first."""
-        bag, rough, left = self.bags[n], defaultdict(float), LOOKUPS
+        rough, left = defaultdict(float), LOOKUPS
+        bag = {t: self.square[t] * v for t, v in self.bags[n].items()}
         for t in sorted(bag, key=self.count.__getitem__):  # rare words first
             left -= self.count[t]
             if left < 0:
                 break
-            w = self.weight[t] ** 2 * bag[t]
+            w = bag[t]
             for m in self.where[t]:
                 rough[m] += w
-        found = nlargest(
-            3 * NEAREST, (m for m in rough if m not in without), key=lambda m: rough[m] / self.size[m] ** 0.5
-        )
+        root, size, text, own = self.root, self.size[n], self.texts[n], self.words[n]
+        score = {m: x / root[m] for m, x in rough.items() if m not in without}
         exact = []
-        for m in found:
-            if self.texts[m] != self.texts[n]:  # a copy does not contradict
+        for m in sorted(score, key=score.__getitem__, reverse=True)[: 3 * NEAREST]:
+            if self.texts[m] != text:  # a copy does not contradict
                 other = self.bags[m]
-                alike = sum(self.weight[t] ** 2 * v * other[t] for t, v in bag.items() if t in other)
-                exact.append((alike / self.size[m] ** 0.5 / self.size[n], m))
+                alike = math.fsum([bag[t] * other[t] for t in own & self.words[m]])  # exact in any order
+                exact.append((alike / root[m] / size, m))
         # Versions of one manual repeat everything, and would leave no room for what else is said about the subject.
         out, picked = [], []
         for alike, m in nlargest(NEAREST, exact):
-            words = self.bags[m].keys()
-            copies = sum(len(words & x) > COPY * len(words | x) for x in picked)
+            words = self.words[m]
+            copies, size = 0, len(words)
+            for x in picked:
+                both = size + len(x)
+                # Without counting, it is clear that sets of very different sizes do not have enough in common.
+                if min(size, len(x)) > COPY * max(size, len(x)):
+                    same = len(words & x)
+                    copies += same > COPY * (both - same)
             out.append((len(picked) + COPY_RANK * copies, alike, m))
             if not copies:
                 picked.append(words)

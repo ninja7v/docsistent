@@ -21,7 +21,7 @@ class Markdown(Format):
     def _underlined(self, lines):
         out = []
         for i, line in self._prose(lines):
-            if not i or not re.fullmatch(r"(=+|--+)\s*", line):
+            if not i or not line.startswith(("=", "-")) or not re.fullmatch(r"(=+|--+)\s*", line):
                 continue
             title, above = lines[i - 1].strip(), lines[i - 2].strip() if i > 1 else ""
             if title and not above and not re.match(r"[|\-*>]|#{1,6}\s|`{3}|~{3}", title):
@@ -38,6 +38,8 @@ class Markdown(Format):
             if m := re.match(r" {0,3}\[([^\]]+)\]:\s*(?:<([^>]+)>|(\S+))", line):
                 named.setdefault(m[1].strip().lower(), m[2] or m[3])
         for i, line in self._prose(lines):
+            if "[" not in line and "<" not in line:
+                continue
             line = re.sub(r"`[^`]*`", "", line)
             address = r"\(\s*(?:<([^>]+)>|((?:[^()\s]|\([^()\s]*\))+))|\[([^\]]*)\]"
             hits = []
@@ -53,6 +55,8 @@ class Markdown(Format):
 
     def links(self, lines):
         for i, line in self._prose(lines):
+            if "[" not in line and "<" not in line:
+                continue
             line = re.sub(r"`[^`]*`", "", line)
             found = re.findall(r"(?<!!)\[[^\]]*\]\(<?((?:[^()\s>]|\([^()\s]*\))+)", line)
             found += re.findall(r"""^ {0,3}\[(?!\^)[^\]]+\]:\s*<?([^\s>]+)>?\s*(?:["'(].*)?$""", line)

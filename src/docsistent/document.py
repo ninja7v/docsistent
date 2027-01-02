@@ -11,10 +11,11 @@ from functools import cached_property
 from pathlib import Path
 from textwrap import shorten
 
-from .formats import Attachment, Format, markup_of
+from .formats import Attachment, Format, Heading, markup_of
 from .safe import join
 
 NUMBER_EVERY = 10  # lines with text
+BADGE = re.compile(r"shields\.io|badge", re.I)
 LONG_LINE = 4000  # longer ones are cut, as places are given and texts are divided by lines
 
 
@@ -60,7 +61,7 @@ class Doc:
 
     @staticmethod
     def badge(target: str) -> bool:
-        return not target.startswith("data:") and bool(re.search(r"shields\.io|badge", target, re.I))
+        return not target.startswith("data:") and bool(BADGE.search(target))
 
     def source_line(self, line: int) -> int:
         return self.linemap[line - 1] if self.linemap else line
@@ -85,7 +86,7 @@ class Doc:
             return f'{self.name}, sheet "{sheet}"' + (f", row {row}" if row else "")
         if not n:  # before the first heading
             return self.name
-        title = self.markup.plain(self.markup.headings(self.lines)[n - 1][2])
+        title = self.markup.plain(self.headings[n - 1][2])
         return f'{self.name}, section "{shorten(title, 80)}"'
 
     def plain(self, text: str) -> str:
@@ -129,13 +130,13 @@ class Doc:
         return re.sub(r"\n{3,}", "\n\n", "\n".join(out))
 
     @cached_property
-    def _headings(self) -> list:
+    def headings(self) -> list[Heading]:
         return list(self.markup.headings(self.lines))
 
     def heading_path(self, line: int) -> list[str]:
         """Headings enclosing a 1-based line, outermost first."""
         path: list[tuple[int, str]] = []
-        for n, level, title in self._headings:
+        for n, level, title in self.headings:
             if n > line:
                 break
             path = [p for p in path if p[0] < level] + [(level, title)]
@@ -180,46 +181,48 @@ def wrapped(doc: Doc, limit: int = LONG_LINE) -> Doc:
 
 def chunk(doc: Doc, max_chars: int = 9000) -> list[Chunk]:
     """Split at headings where possible. Only a line that is too long by itself can exceed max_chars, see `wrapped`."""
-    breaks = {n for n, _, _ in doc.markup.headings(doc.lines)}
+    breaks = {n for n, _, _ in doc.headings}
+    widths = list(map(width, doc.lines))
     chunks, start, size = [], 1, 0
     last_break = None
-    for n, line in enumerate(doc.lines, 1):
+    for n, wide in enumerate(widths, 1):
         if n in breaks and n > start:
             last_break = n
-        while size + width(line) > max_chars and n > start:
+        while size + wide > max_chars and n > start:
             # Cut at the last heading unless that would leave a tiny piece.
             cut = last_break if last_break and last_break - start > (n - start) // 3 else n
             chunks.append(Chunk(doc, start, cut - 1))
             start, last_break = cut, None
-            size = sum(map(width, doc.lines[cut - 1 : n - 1]))
-        size += width(line)
+            size = sum(widths[cut - 1 : n - 1])
+        size += wide
     if start <= len(doc.lines):
         chunks.append(Chunk(doc, start, len(doc.lines)))
     return [c for c in chunks if any(x.strip() for x in doc.lines[c.start - 1 : c.end])]
+
+
+LEADERS = re.compile(r"(?: ?\. ?){4,}")
+RULERS = re.compile(r"([-=_.*#~+])\1{3,}")
+GAPS = re.compile(r"\s{2,}")
 
 
 def squeeze(line: str) -> str:
     """Without the characters that only draw: wide gaps, dot leaders and rulers. The indentation stays."""
     line = line.rstrip()
     body = line.lstrip()
-    body = re.sub(r"(?: ?\. ?){4,}", " ... ", body)
-    body = re.sub(r"([-=_.*#~+])\1{3,}", r"\1\1\1", body)
-    return line[: len(line) - len(line.lstrip())] + re.sub(r"\s{2,}", " ", body).rstrip()
+    indent = line[: len(line) - len(body)]
+    if "." in body:
+        body = LEADERS.sub(" ... ", body)
+    return indent + GAPS.sub(" ", RULERS.sub(r"\1\1\1", body)).rstrip()
+
+
+# The last one is a place where a word may be divided.
+TYPOGRAPHY = str.maketrans("\u2019\u2018\u201c\u201d\u2013\u2014\u00a0", "''\"\"-- ", "\u00ad")
 
 
 def _normalise(text: str) -> str:
-    for a, b in (
-        ("\u2019", "'"),
-        ("\u2018", "'"),
-        ("\u201c", '"'),
-        ("\u201d", '"'),
-        ("\u2013", "-"),
-        ("\u2014", "-"),
-        ("\u00a0", " "),
-        ("\u00ad", ""),  # a place where a word may be divided
-    ):
-        text = text.replace(a, b)
-    return re.sub(r"\s+", " ", squeeze(text)).strip().lower()
+    if not text.isascii():
+        text = text.translate(TYPOGRAPHY)
+    return " ".join(squeeze(text).split()).lower()
 
 
 def nearest(doc: Doc, quote: str, hint: int, reach: int = NUMBER_EVERY * 2) -> int | None:

@@ -70,7 +70,7 @@ A page keeps what the library made of it if the corrected one would lack a lette
 
 ## The table of models
 
-`MODELS` in `src/docsistent/llm.py` says how much each model can read and whether it reads images.
+`src/docsistent/models.json` says how much each model can read and whether it reads images.
 Before each release, run `python bench/models.py`. It is free and shows what differs from the public list of OpenRouter.
 That list is a hint: check the documentation of the provider, then change the table and the date above it.
 

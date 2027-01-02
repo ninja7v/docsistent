@@ -17,8 +17,6 @@ from html import unescape
 from pathlib import Path
 from textwrap import shorten
 
-from bs4 import BeautifulSoup
-
 from .document import Doc
 from .formats.isolated import convert
 from .load import LoadError, excluded, fetch
@@ -211,6 +209,8 @@ def _is_svg(data: bytes) -> bool:
 
 def _labels(data: bytes) -> dict:
     """Models cannot look at an SVG file, but its texts can be compared."""
+    from bs4 import BeautifulSoup
+
     data = re.sub(rb"<(/?)(?:ns\d+|svg|html):", rb"<\1", data)  # some programs write <svg:text>
     soup = BeautifulSoup(re.sub(rb"<\?xml[^<>]*>", b"", data), "html.parser")
     for x in soup(["style", "script", "title", "desc", "metadata", "defs"]):

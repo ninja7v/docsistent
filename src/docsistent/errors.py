@@ -29,3 +29,7 @@ _HOPELESS = re.compile(
 def failure(message: str) -> LLMError:
     """The right kind of error for a provider's message."""
     return (Unavailable if _HOPELESS.search(message) else LLMError)(message)
+
+
+class TooLarge(Exception):
+    """More than the user has agreed to, in calls or characters."""

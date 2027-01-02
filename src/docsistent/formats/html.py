@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
-
-from bs4 import BeautifulSoup, NavigableString, Tag
-from markdownify import markdownify
+from typing import TYPE_CHECKING
 
 from .base import Content, Format, decode, split_lines
 from .markdown import MARKDOWN
+
+if TYPE_CHECKING:  # loaded when a page is read, as it takes longer than all the rest
+    from bs4 import BeautifulSoup
 
 
 class Html(Format):
@@ -25,6 +26,8 @@ class Html(Format):
 
 def _mark_lines(soup: BeautifulSoup) -> None:
     """Put an invisible source line number in front of every line of text."""
+    from bs4 import NavigableString, Tag
+
     line = 1
     for node in list(soup.descendants):
         if isinstance(node, Tag):
@@ -50,6 +53,8 @@ def _describe_images(soup: BeautifulSoup) -> dict[str, str]:
 
     Returns those that are in the page itself.
     """
+    from bs4 import NavigableString
+
     inline = {}
 
     def put(tag, text, target):
@@ -78,6 +83,9 @@ def _describe_images(soup: BeautifulSoup) -> dict[str, str]:
 
 def convert(html: str, whole: bool = False) -> Content:
     """`whole` is for mails: there, nothing is navigation or belongs to the site around the text."""
+    from bs4 import BeautifulSoup
+    from markdownify import markdownify
+
     soup = BeautifulSoup(re.sub("[\ue000\ue001]", "", html), "html.parser")
     links = [a["href"] for a in soup.find_all("a", href=True)]  # before the navigation is removed
     _mark_lines(soup)

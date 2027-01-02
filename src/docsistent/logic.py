@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import math
+import operator
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -16,6 +17,7 @@ from itertools import combinations, pairwise
 import z3
 
 TIMEOUT_MS = 3000
+ORDER = {ast.Lt: operator.lt, ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge}
 MAX_CONFLICTS = 12
 MAX_REGIONS = 60  # with more, only single values are searched for gaps
 
@@ -227,10 +229,8 @@ class Theory:
             return a == b
         if isinstance(op, ast.NotEq):
             return a != b
-        if ka == "num":
-            for t, f in ((ast.Lt, a < b), (ast.LtE, a <= b), (ast.Gt, a > b), (ast.GtE, a >= b)):
-                if isinstance(op, t):
-                    return f
+        if ka == "num" and (order := ORDER.get(type(op))):
+            return order(a, b)
         raise RuleError(f"cannot order {ka} values")
 
     # --- solving ---------------------------------------------------------
@@ -291,10 +291,10 @@ class Theory:
         if s.check() != z3.sat:
             return {}
         m, out = s.model(), {}
+        back = {c: t for t, c in self.codes.items()}
         for name in sorted(names):
             v = m.eval(self.z[name], model_completion=True)
             if self.vars[name].sort == "enum":
-                back = {c: t for t, c in self.codes.items()}
                 out[name] = back.get(v.as_long(), "(any other value)")
             else:
                 out[name] = str(v).lower() if self.vars[name].sort == "bool" else str(v)

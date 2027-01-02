@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import PurePath
 
 from .asciidoc import ASCIIDOC
-from .base import Attachment, Content, Format
+from .base import Attachment, Content, Format, Heading
 from .html import HTML
 from .latex import LATEX, undefined_labels
 from .mail import MAIL
@@ -53,6 +53,7 @@ __all__ = [
     "Attachment",
     "Content",
     "Format",
+    "Heading",
     "format_of",
     "format_of_response",
     "markup_of",

@@ -8,8 +8,8 @@ from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import quote
 
+from .findings import Finding, Result
 from .links import checkable
-from .pipeline import Finding, Result
 
 # Only in the reports for people; JSON and SARIF stay plain.
 VERDICT_ICONS = {"contradiction": "❌", "gap": "🧩", "ambiguous": "❓"}

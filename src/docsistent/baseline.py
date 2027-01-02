@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 from .document import Doc
-from .pipeline import Evidence, Finding, Result
+from .findings import Evidence, Finding, Result
 
 
 class BaselineError(Exception):

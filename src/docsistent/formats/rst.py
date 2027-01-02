@@ -33,6 +33,8 @@ class ReStructuredText(Format):
             directive = re.match(r"\s*\.\. ", line)
             if re.match(_CODE, line) or (not directive and line.rstrip().endswith("::")):
                 literal = indent
+            if "`" not in line and not directive:
+                continue
             line = re.sub(r"``.*?``", "", line)
             found = [("doc", a or b) for a, b in re.findall(r":doc:`(?:[^`<]*<([^`<>]+)>|([^`<>]+))`", line)]
             found += [("link", x) for x in re.findall(r":download:`(?:[^`<]*<)?([^`<>\s]+)>?`", line)]

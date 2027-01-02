@@ -194,9 +194,10 @@ def test_pictures_named_with_escapes(tmp_path):
 
 def test_other_files_with_the_same_ending(tmp_path):
     (tmp_path / "b.md").write_text("# Robot\n")
+    (tmp_path / "z.md").write_text("# Read after it\n")
     said, warnings = [], []
-    assert len(read(tmp_path, b"int32 x\nstring name\n", "Point.msg", log=said.append, warnings=warnings)) == 1
-    assert "not a mail" in said[0] and not warnings
+    assert len(read(tmp_path, b"int32 x\nstring name\n", "Point.msg", log=said.append, warnings=warnings)) == 2
+    assert "Point.msg left out: not a mail" in said[0] and not warnings
 
 
 def test_reports_for_github_point_to_the_mail(tmp_path, monkeypatch):

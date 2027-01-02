@@ -8,13 +8,15 @@ import re
 import struct
 from collections import Counter
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from textwrap import shorten
 
 from . import linked
 from . import prompts as P
 from .document import Doc, locate
-from .formats import HTML, format_of
+from .formats import HTML, Format, format_of
+from .load import AT_ONCE
 
 SMALLEST = 48  # pixels; an icon
 SMALLEST_AREA = 10_000
@@ -69,24 +71,35 @@ class Picture:
         return f"{high} {side}".strip()
 
 
+def _convertible(doc: Doc) -> Format | None:
+    """Its format, if that can give pictures. Others, such as HTML, only name them."""
+    kind = format_of(doc.path.name if doc.path else doc.name) if doc.path or doc.data else None
+    return kind if kind and kind.converted and kind is not HTML else None
+
+
+def _given(doc: Doc) -> list[dict] | str | None:
+    """Its pictures, or why they cannot be read. None if it has no way to give them."""
+    if doc.pictures is not None or not (kind := _convertible(doc)):
+        return doc.pictures
+    try:
+        return kind.pictures(doc.data or doc.path.read_bytes())
+    except (OSError, ValueError) as e:
+        return f"cannot be read: {e}"
+
+
 def find(docs: Iterable[Doc], most: int = 50) -> tuple[list[Picture], list[str]]:
     """The pictures of the documents that can give them, and the names of these documents. Nothing is sent, but those of
     web pages are downloaded, within limits that follow from how many may be read (`most`)."""
     docs = list(docs)
     able, texts = [], []
     out: list[Picture] = []
-    for doc in docs:
-        kind = format_of(doc.path.name if doc.path else doc.name) if doc.path or doc.data else None
-        if doc.pictures is None and (not kind or not kind.converted or kind is HTML):
-            if doc.unit == "line":  # not an Office file from the web
-                texts.append(doc)
-            continue
-        try:
-            given = doc.pictures
-            if given is None:
-                given = kind.pictures(doc.data or doc.path.read_bytes())
-        except (OSError, ValueError) as e:
-            out.append(Picture(doc.name, doc.source_line(1), "all pictures", b"", why_not=f"cannot be read: {e}"))
+    with ThreadPoolExecutor(AT_ONCE) as pool:  # most formats are converted in a process of their own
+        answers = list(pool.map(_given, docs))  # in here, so that Ctrl+C leaves out those that wait
+    for doc, given in zip(docs, answers, strict=True):
+        if given is None and not _convertible(doc) and doc.unit == "line":  # not an Office file from the web
+            texts.append(doc)
+        if isinstance(given, str):
+            out.append(Picture(doc.name, doc.source_line(1), "all pictures", b"", why_not=given))
             continue
         if given is None:
             continue

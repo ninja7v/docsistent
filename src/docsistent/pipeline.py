@@ -8,108 +8,27 @@ translate each group and let the solver search it for conflicts.
 
 from __future__ import annotations
 
-import hashlib
 import math
 import re
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from typing import NamedTuple
 
 from . import pictures
 from . import prompts as P
 from .document import LONG_LINE, Chunk, Doc, chunk, locate, nearest, width, wrapped
+from .errors import TooLarge
 from .excerpt import excerpt, folded
-from .links import BrokenLink, check_links
-from .llm import READ_CHARS, LLMError, Unavailable
+from .findings import SEVERITIES, VERDICTS, Claim, Evidence, Finding, Result, lines_of, merge
+from .links import check_links
+from .llm import BILLED_CHARS, READ_CHARS, LLMError, Unavailable
 from .logic import Conflict, Rule, RuleError, Theory, Var
 from .pairs import TOGETHER, Statement, holds, pairs, sentences, statements, suspicious
 from .related import SHARE, with_excerpts
 
 CLAIMS_PER_GROUPING = 500
 SMALL_CALLS = 500  # with a small model, unless it runs on this computer
-BILLED_CHARS = 1_000_000  # sent for reading, about 300,000 tokens: more than this can cost several dollars
 MAX_GROUP = 25
-VERDICTS = {"contradiction": 0, "gap": 1, "ambiguous": 2}
-SEVERITIES = {"high": 0, "medium": 1, "low": 2}
-
-
-class TooLarge(Exception):
-    pass
-
-
-@dataclass(frozen=True)
-class Claim:
-    id: int
-    doc: str
-    line: int
-    end: int
-    quote: str
-    statement: str
-
-
-@dataclass
-class Evidence:
-    doc: str
-    line: int
-    end: int
-    quote: str
-    rules: list[str] = field(default_factory=list)
-    proved: bool = False  # part of the conflict the solver confirmed
-    excerpt: list[str] = field(default_factory=list)  # the quote marked in its lines, for the reports for people
-    picture: str = ""  # the caption or name of the picture that says it, and where that is
-    image: str = ""  # recognises that picture, for the baseline
-
-
-@dataclass
-class Finding:
-    evidence: list[Evidence]
-    sources: set[str]  # who raised it: "reader" and/or "solver"
-    reason: str
-    kind: str = ""
-    condition: str = ""
-    scenario: dict[str, str] = field(default_factory=dict)
-    smt2: str = ""
-    names: dict[str, str] = field(default_factory=dict)  # what the names in the rules and the scenario stand for
-    # Whether the solver confirmed it from a translation made without knowing the suspicion.
-    proved: bool = False
-    verdict: str = ""
-    severity: str = ""
-    title: str = ""
-    explanation: str = ""
-    suggestion: str = ""
-    # For findings about a picture, after a second look at it: "confirmed", or "potential" if that did not settle it.
-    seen: str = ""
-    same_model: bool = False  # the second look was by the model that read the picture, so it is weaker support
-
-    @property
-    def id(self) -> str:
-        """To name it on the command line. The same as long as it is about the same statements."""
-        about = sorted({(e.doc, e.image or " ".join(e.quote.split())) for e in self.evidence})
-        return hashlib.sha256(repr(about).encode()).hexdigest()[:6]
-
-
-@dataclass
-class Result:
-    docs: list[Doc]
-    claims: list[Claim] = field(default_factory=list)
-    findings: list[Finding] = field(default_factory=list)
-    dismissed: list[Finding] = field(default_factory=list)
-    links: list[BrokenLink] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
-    stats: dict = field(default_factory=dict)
-    links_only: bool = False
-    accepted: list[Finding] = field(default_factory=list)  # by the baseline
-    accepted_links: list[BrokenLink] = field(default_factory=list)
-    images: list[tuple[str, int, str]] = field(default_factory=list)  # (document, line, target), not read
-    pictures: list[pictures.Picture] = field(default_factory=list)  # read and compared
-    unjudged: list[Finding] = field(default_factory=list)  # suspicions that nobody could judge, with why
-    stopped: bool = False  # by a limit or a refused key: the same command can finish the rest
-
-    def doc(self, name: str) -> Doc:
-        return next((d for d in self.docs if d.name == name), None) or Doc(name, [])
-
-    def place(self, name: str, line: int) -> str:
-        return self.doc(name).place(line)
 
 
 class Checker:
@@ -207,7 +126,7 @@ class Checker:
                     raise
                 res.stopped |= isinstance(e, Unavailable)
                 res.warnings.append(f"the search with the solver failed, so the result is incomplete ({e})")
-        merged = merge(candidates, self._said if self.small else _lines)
+        merged = merge(candidates, self._said if self.small else lines_of)
         self.log(f"judging {len(merged)} distinct suspicions")
         judged = self._map(self.judge, merged, "judging", res, required=False, failed=res.unjudged)
         for f in judged:
@@ -246,9 +165,8 @@ class Checker:
                 f"there are {len(jobs)} different pictures to read (limit {self.max_images}). "
                 f"Accept that with --max-images {len(jobs)}, or leave --images out"
             )
-        self._small_limited(docs) if self.small else self._limited(
-            self.batches(docs)
-        )  # find out before paying for the pictures
+        if jobs:  # find out before paying for the pictures
+            self._small_limited(docs) if self.small else self._limited(self.batches(docs))
         answers = self._map(lambda p: (p.key, pictures.read(self.llm, p)), jobs, "picture", res, required=False)
         read = dict(answers)
         for p in found:
@@ -258,9 +176,16 @@ class Checker:
         told = {p.doc for p in found} | set(able)
         res.images = [x for x in res.images if x[0] not in told]
         res.images += pictures.left_out(found)
+        of: dict[str, list[pictures.Picture]] = {}
+        for p in res.pictures:
+            of.setdefault(p.doc, []).append(p)
         out = []
         for d in docs:
-            new, self.origin[d.name] = pictures.placed(d, [p for p in res.pictures if p.doc == d.name])
+            if d.name not in of:
+                self.origin[d.name] = {}
+                out.append(d)
+                continue
+            new, self.origin[d.name] = pictures.placed(d, of[d.name])
             out.append(new if self.origin[d.name] else d)
         return out
 
@@ -780,15 +705,16 @@ def _batches(items: list, limit: int, size=lambda x: 1) -> list[list]:
 
 def _blocks(items: list, limit: int, size) -> list[list]:
     """Everything, or parts of half the limit."""
-    if sum(map(size, items)) <= limit:
+    sizes = list(map(size, items))
+    if sum(sizes) <= limit:
         return [items]
     blocks, current, used = [], [], 0
-    for x in items:
-        if current and used + size(x) > limit // 2:
+    for x, n in zip(items, sizes, strict=True):
+        if current and used + n > limit // 2:
             blocks.append(current)
             current, used = [], 0
         current.append(x)
-        used += size(x)
+        used += n
     return [*blocks, current]
 
 
@@ -807,31 +733,3 @@ def build(data: dict, ids: set[str]) -> tuple[Theory | None, list[str]]:
     except RuleError as e:
         return None, [*problems, str(e)]
     return theory, problems + [f"claim {r.claim}: {msg}" for r, msg in theory.errors]
-
-
-def _lines(e: Evidence) -> set:
-    return {(e.doc, n) for n in range(e.line, e.end + 1)}
-
-
-def _same_place(f: Finding, g: Finding, spots) -> bool:
-    """One shared line is not enough: a sentence can be part of two different problems."""
-    a, b = (set().union(*map(spots, x.evidence)) for x in (f, g))
-    return a == b or len({min(spots(e)) for e in f.evidence if spots(e) & b}) >= 2
-
-
-def merge(findings: list[Finding], spots=_lines) -> list[Finding]:
-    """Combine suspicions about the same places. Every reason is kept for the judge."""
-    out: list[Finding] = []
-    for f in sorted(findings, key=lambda f: ("solver" not in f.sources, not f.proved, len(f.evidence))):
-        for g in out:
-            if _same_place(f, g, spots):
-                g.sources |= f.sources
-                if f.reason not in g.reason:
-                    g.reason += f"\nAlso: {f.reason}"
-                for e in f.evidence:
-                    if not any(spots(e) & spots(x) for x in g.evidence):
-                        g.evidence.append(replace(e, proved=False, rules=[]))  # not in g's proof, nor in its words
-                break
-        else:
-            out.append(f)
-    return out
