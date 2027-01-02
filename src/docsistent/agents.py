@@ -26,7 +26,8 @@ from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
 
-from .errors import LLMError, failure
+from .errors import LLMError, Lost, failure
+from .prices import Usage, dollars, number
 from .safe import which
 
 TIMEOUT = 1800
@@ -47,6 +48,7 @@ class Agent:
     prepare: Callable[[str, str, dict, str], Call]  # system, prompt, schema, effort
     read: Callable[[str, Path], str | dict]  # output, folder -> answer
     enforces_schema: bool = False
+    usage: Callable[[str], list[Usage]] = lambda out: []  # what the output tells about tokens and cost
     # A real lock for a program that cannot run twice at the same time.
     lock: AbstractContextManager = field(default_factory=nullcontext)
 
@@ -57,6 +59,7 @@ def _codex(system, prompt, schema, effort):
         [
             "exec",
             "-",
+            "--json",  # tells the tokens; the answer is in the file
             "--ephemeral",
             "--ignore-user-config",
             "--ignore-rules",
@@ -83,7 +86,32 @@ def _codex(system, prompt, schema, effort):
     )
 
 
+def _usage(x, all_input: bool, **more) -> list[Usage]:
+    """From the names that most agents use. `all_input`: whether their input includes what came from the cache."""
+    if not isinstance(x, dict):
+        return []
+
+    def first(*names):
+        return next((number(x[n]) for n in names if number(x.get(n))), 0)
+
+    read = first("input_tokens", "inputTokens", "input", "prompt")
+    cached = first("cached_input_tokens", "cache_read_input_tokens", "cache_read_tokens", "cacheRead", "cached")
+    names = ("cache_write_input_tokens", "cache_creation_input_tokens", "cacheWrite")
+    written = first(*names)
+    output = first("output_tokens", "outputTokens", "output")
+    total = read if all_input else read + cached + written
+    return [Usage(total, output, cached, written if any(n in x for n in names) else None, **more)] if total else []
+
+
+def _usage_codex(out):
+    return [u for e in _events(out) if e.get("type") == "turn.completed" for u in _usage(e.get("usage"), True)]
+
+
 def _read_codex(out, folder):
+    for e in _events(out):
+        if e.get("type") == "turn.failed":
+            error = e.get("error")
+            raise failure(str(error.get("message") if isinstance(error, dict) else error))
     file = folder / "answer.json"
     return file.read_text(encoding="utf-8") if file.exists() else ""
 
@@ -113,6 +141,15 @@ def _read_gemini(out, folder):
     if data.get("error"):
         raise failure(str(data["error"].get("message", data["error"])))
     return data["response"]
+
+
+def _usage_gemini(out):
+    models = json.loads(out[out.index("{") :])["stats"]["models"]  # it can use a second one for small tasks
+    return [
+        replace(u, model=name, output=number(x["tokens"].get("candidates")) + number(x["tokens"].get("thoughts")))
+        for name, x in models.items()
+        for u in _usage(x["tokens"] | {"input": 0}, True)  # its "input" is only what was not cached
+    ]
 
 
 def _antigravity(system, prompt, schema, effort):
@@ -149,6 +186,11 @@ def _read_antigravity(out, folder):
     if result.get("status") != "SUCCESS":
         raise failure(str(result.get("error") or "no result"))
     return result.get("structured_output") or result["response"]
+
+
+def _usage_antigravity(out):
+    results = [e["result"] for e in _events(out) if e.get("result")]
+    return _usage(results[-1].get("usage"), True) if results else []
 
 
 def _opencode(system, prompt, schema, effort):
@@ -191,6 +233,18 @@ def _read_opencode(out, folder):
     return text
 
 
+def _usage_opencode(out):
+    used = []
+    for e in _events(out):
+        if e.get("type") == "step_finish":
+            tokens, cost = e["part"].get("tokens") or {}, dollars(e["part"].get("cost"))
+            cache = tokens.get("cache") or {}
+            cached, written = number(cache.get("read")), number(cache.get("write"))
+            output = number(tokens.get("output")) + number(tokens.get("reasoning"))
+            used.append(Usage(number(tokens.get("input")) + cached + written, output, cached, written, cost))
+    return used
+
+
 def _grok(system, prompt, schema, effort):
     return Call(
         [
@@ -220,6 +274,11 @@ def _read_grok(out, folder):
     if data.get("type") == "error":
         raise failure(str(data.get("message")))
     return data["text"]
+
+
+def _usage_grok(out):
+    data = json.loads(out[out.index("{") :])
+    return _usage(data.get("usage"), False, cost=dollars(data.get("total_cost_usd")))
 
 
 def _copilot(system, prompt, schema, effort):
@@ -282,6 +341,11 @@ def _read_openclaw(out, folder):
     return data["outputs"][0]["text"]
 
 
+def _usage_openclaw(out):
+    """Its documentation does not give the names in `usage`. If they are others, the cost is estimated."""
+    return _usage(json.loads(out[out.index("{") :]).get("usage"), False)
+
+
 def _hermes(system, prompt, schema, effort):
     # Hermes answers from a background process that keeps its first environment, so the system prompt goes in the text.
     # "no_mcp" alone counts as an empty list, which turns the MCP servers on. "clarify" asks the user a question.
@@ -304,14 +368,14 @@ def _read_hermes(out, folder):
 
 
 AGENTS = {
-    "codex": Agent("codex", _codex, _read_codex, enforces_schema=True),
-    "gemini-cli": Agent("gemini", _gemini, _read_gemini),
-    "antigravity": Agent("agy", _antigravity, _read_antigravity, enforces_schema=True),
-    "opencode": Agent("opencode", _opencode, _read_opencode),
-    "grok-build": Agent("grok", _grok, _read_grok),
+    "codex": Agent("codex", _codex, _read_codex, True, _usage_codex),
+    "gemini-cli": Agent("gemini", _gemini, _read_gemini, usage=_usage_gemini),
+    "antigravity": Agent("agy", _antigravity, _read_antigravity, True, _usage_antigravity),
+    "opencode": Agent("opencode", _opencode, _read_opencode, usage=_usage_opencode),
+    "grok-build": Agent("grok", _grok, _read_grok, usage=_usage_grok),
     "copilot": Agent("copilot", _copilot, _read_copilot),
     "kimi-code": Agent("kimi", _kimi, _read_kimi),
-    "openclaw": Agent("openclaw", _openclaw, _read_openclaw, lock=threading.Lock()),
+    "openclaw": Agent("openclaw", _openclaw, _read_openclaw, usage=_usage_openclaw, lock=threading.Lock()),
     "hermes-agent": Agent("hermes", _hermes, _read_hermes),
 }
 
@@ -325,7 +389,17 @@ def find(name: str, model: str | None) -> str:
     return exe
 
 
-def call(name: str, exe: str, model: str | None, system: str, prompt: str, schema: dict, effort: str) -> str | dict:
+def call(
+    name: str,
+    exe: str,
+    model: str | None,
+    system: str,
+    prompt: str,
+    schema: dict,
+    effort: str,
+    report: Callable[[Usage | None], None],
+) -> str | dict:
+    """The answer. What it took is reported first, as answers that cannot be used are billed too."""
     agent = AGENTS[name]
     if name == "opencode" and opencode_version(exe) >= 2:
         agent = replace(agent, prepare=_opencode2)
@@ -337,6 +411,12 @@ def call(name: str, exe: str, model: str | None, system: str, prompt: str, schem
         cmd = [exe, *c.args, *(["--model", model] if model else [])]
         with agent.lock:
             code, out, err = run(cmd, c.stdin, c.env, folder, TIMEOUT)
+        try:
+            used = agent.usage(out)
+        except (ValueError, LookupError, TypeError, AttributeError):  # other versions may report it in another way
+            used = []
+        for u in used:
+            report(u)
         problem = f"{agent.command} failed: {(err.strip() or out.strip())[-400:]}"
         try:
             answer = agent.read(out, folder)
@@ -344,6 +424,8 @@ def call(name: str, exe: str, model: str | None, system: str, prompt: str, schem
             raise failure(problem) from e
         if code or not answer:
             raise failure(problem)
+        if not used:
+            report(None)
         return answer
 
 
@@ -375,7 +457,7 @@ def run(cmd: list[str], stdin: str, env: dict[str, str], cwd: Path, timeout: flo
             os.killpg(p.pid, signal.SIGKILL)
         p.communicate()
         if isinstance(e, subprocess.TimeoutExpired):
-            raise LLMError(f"{Path(cmd[0]).stem} timed out") from e
+            raise Lost(f"{Path(cmd[0]).stem} timed out") from e
         raise
     return p.returncode, out, err
 

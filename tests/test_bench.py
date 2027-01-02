@@ -9,6 +9,7 @@ from test_pipeline import Fake
 
 from docsistent import prompts as P
 from docsistent.errors import LLMError
+from docsistent.prices import Price
 
 
 def script(name):
@@ -80,9 +81,9 @@ def test_repeated_runs_keep_their_answers_apart(tmp_path, monkeypatch):
 def test_the_table_of_models_is_compared_with_the_list():
     models = script("models")
     table = {
-        "a-1-5": models.Model(100, images=True),
-        "b": models.Model(200, images=False),
-        "gone": models.Model(1, images=True),
+        "a-1-5": models.Model(100, True, Price(1, 2)),
+        "b": models.Model(200, False, Price(1, 3)),
+        "gone": models.Model(1, True, Price(1, 2)),
     }
 
     def listed(name, tokens, *kinds, created=0):
@@ -91,6 +92,7 @@ def test_the_table_of_models_is_compared_with_the_list():
             "context_length": tokens,
             "created": created,
             "architecture": {"input_modalities": ["text", *kinds]},
+            "pricing": {"prompt": "0.000001", "completion": "0.000002"},
         }
 
     found = models.compare(
@@ -100,6 +102,7 @@ def test_the_table_of_models_is_compared_with_the_list():
     assert found == [
         "b: images False here, True in the list",
         "b: 200 tokens here, only 150 in the list",
+        "b: $1/3 here, $1/2 in the list",
         "gone: not in the list",
         "not in the table: x/c, 9 tokens",
     ]

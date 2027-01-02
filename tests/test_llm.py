@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from docsistent.llm import LLM, STR, LLMError, Unavailable, arr, obj
+from docsistent.models import MODELS
 
 SCHEMA = obj(x=STR)
 
@@ -231,10 +232,12 @@ def test_the_cost_can_be_limited(claude, tmp_path):
     assert llm.ask("s", "1", schema) == {"x": "y"}  # saved answers are free
 
 
-def test_a_cost_limit_that_cannot_work_is_refused():
-    for backend in ("api", "openai", "ollama", "codex"):
-        with pytest.raises(LLMError, match="use --max-calls"):
-            LLM(backend, "m", max_cost=1)
+def test_the_api_counts_its_cost(server):
+    llm = LLM("api", max_cost=1)
+    llm.ask("s", "p", SCHEMA, stage="read")
+    price = MODELS["claude-opus-5-6"].price
+    assert price.input * 5e-6 < llm.cost <= (price.written * 5 + price.output * 5) / 1e6
+    assert llm.stage_cost == {"read": llm.cost} and not llm.estimated
 
 
 def test_pictures_are_sent_to_claude_code_as_a_stream(claude, tmp_path):

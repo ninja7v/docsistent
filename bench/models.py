@@ -1,9 +1,10 @@
-"""Compare the table of models in llm.py with the public list of OpenRouter. Free, and needs no key.
+"""Compare the models in src/docsistent/models.json with the public list of OpenRouter. Free, and needs no key.
 
 usage: python bench/models.py
 
-The list is a hint, not the truth: limits can differ at the provider itself, and some models are not in it.
-Look at the documentation of the provider before changing the table. docs/benchmarks.md says when to do this.
+The list is a hint, not the truth: limits and prices can differ at the provider itself, some models are not in it, and
+some prices are those of other hosts. Look at the provider's own pages, which models.json names, before changing it.
+docs/benchmarks.md says when to do this.
 """
 
 import json
@@ -11,7 +12,7 @@ import re
 import sys
 import urllib.request
 
-from docsistent.llm import MODELS, Model
+from docsistent.models import MODELS, Model
 
 LIST = "https://openrouter.ai/api/v1/models"
 NEWER = 10  # of the models that are not in the table, how many to show
@@ -23,7 +24,7 @@ def plain(name: str) -> str:
 
 
 def compare(table: dict[str, Model], listed: list[dict]) -> list[str]:
-    known = {plain(x["id"]): x for x in listed}
+    known = {plain(x["id"]): x for x in listed if ":" not in x["id"]}  # without variants, such as cheaper batches
     out = []
     for name, model in table.items():
         if not (x := known.get(plain(name))):
@@ -34,6 +35,10 @@ def compare(table: dict[str, Model], listed: list[dict]) -> list[str]:
             out.append(f"{name}: images {model.images} here, {images} in the list")
         if model.input_tokens > x["context_length"]:
             out.append(f"{name}: {model.input_tokens:,} tokens here, only {x['context_length']:,} in the list")
+        here = (model.price.input, model.price.output)
+        there = tuple(round(float(x["pricing"][k]) * 1_000_000, 4) for k in ("prompt", "completion"))
+        if here != there:
+            out.append(f"{name}: ${here[0]:g}/{here[1]:g} here, ${there[0]:g}/{there[1]:g} in the list")
     makers = {known[plain(x)]["id"].split("/")[0] for x in table if plain(x) in known}
     ours = {plain(x) for x in table}
     new = [x for x in listed if x["id"].split("/")[0] in makers and plain(x["id"]) not in ours and ":" not in x["id"]]

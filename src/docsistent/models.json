@@ -1,0 +1,271 @@
+{
+  "Anthropic": {
+    "price_page": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "models": {
+      "claude-fable-5-2": {
+        "input_tokens": 1000000,
+        "images": true,
+        "price": {"input": 8, "output": 40, "cached": 0.2, "written": 10}
+      },
+      "claude-opus-5-6": {
+        "input_tokens": 1000000,
+        "images": true,
+        "price": {"input": 4, "output": 20, "cached": 0.2, "written": 5}
+      },
+      "claude-sonnet-5-6": {
+        "input_tokens": 1000000,
+        "images": true,
+        "price": {"input": 2, "output": 10, "cached": 0.1, "written": 2.5}
+      },
+      "claude-haiku-5-5": {
+        "input_tokens": 1000000,
+        "images": true,
+        "price": {"input": 0.1, "output": 0.5, "cached": 0.01, "written": 0.125, "above": 100000, "long": {"input": 0.5, "output": 2.5, "cached": 0.05, "written": 0.625}}
+      }
+    }
+  },
+  "OpenAI": {
+    "price_page": "https://developers.openai.com/api/docs/pricing",
+    "note": "The context of 1,050,000 includes an answer of up to 128,000.",
+    "models": {
+      "gpt-6.3-astra": {
+        "input_tokens": 922000,
+        "images": true,
+        "price": {"input": 8, "output": 40, "cached": 0.4, "written": 10, "above": 272000, "long": {"input": 16, "output": 60, "cached": 0.8, "written": 20}}
+      },
+      "gpt-6.2-sol": {
+        "input_tokens": 922000,
+        "images": true,
+        "price": {"input": 2, "output": 10, "cached": 0.1, "written": 2.5, "above": 272000, "long": {"input": 4, "output": 15, "cached": 0.2, "written": 5}}
+      },
+      "gpt-6.1-terra": {
+        "input_tokens": 922000,
+        "images": true,
+        "price": {"input": 1, "output": 5, "cached": 0.05, "written": 1.25, "above": 272000, "long": {"input": 2, "output": 7.5, "cached": 0.1, "written": 2.5}}
+      },
+      "gpt-6-luna": {
+        "input_tokens": 922000,
+        "images": true,
+        "price": {"input": 0.1, "output": 0.5, "cached": 0.01, "written": 0.125, "above": 272000, "long": {"input": 0.2, "output": 0.75, "cached": 0.02, "written": 0.25}}
+      }
+    }
+  },
+  "Google": {
+    "price_page": "https://ai.google.dev/gemini-api/docs/pricing",
+    "note": "Writing to the cache of Gemini 4 costs extra from 12 January 2027.",
+    "models": {
+      "gemini-4-carbon": {
+        "input_tokens": 1048576,
+        "images": true,
+        "price": {"input": 4, "output": 20, "cached": 0.2, "written": 5}
+      },
+      "gemini-4-neon": {
+        "input_tokens": 1048576,
+        "images": true,
+        "price": {"input": 3, "output": 15, "cached": 0.15, "written": 3.75}
+      },
+      "gemini-4-hydrogen": {
+        "input_tokens": 1048576,
+        "images": true,
+        "price": {"input": 1.5, "output": 7.5, "cached": 0.075, "written": 1.875}
+      },
+      "gemini-helium": {
+        "input_tokens": 1048576,
+        "images": true,
+        "price": {"input": 1.5, "output": 7.5, "cached": 0.075, "written": 1.875}
+      },
+      "gemini-3.8-flash": {
+        "input_tokens": 1048576,
+        "images": true,
+        "price": {"input": 1.5, "output": 7.5, "cached": 0.15}
+      },
+      "gemini-3.5-flash-lite": {
+        "input_tokens": 1048576,
+        "images": true,
+        "price": {"input": 0.3, "output": 2.5, "cached": 0.03}
+      }
+    }
+  },
+  "DeepSeek": {
+    "price_page": "https://api-docs.deepseek.com/quick_start/pricing",
+    "note": "Prices at peak hours; half at others.",
+    "models": {
+      "deepseek-flash": {
+        "input_tokens": 1000000,
+        "images": true,
+        "price": {"input": 0.3, "output": 1.2, "cached": 0.006}
+      },
+      "deepseek-v4.1-flash": {
+        "input_tokens": 1000000,
+        "images": true,
+        "price": {"input": 0.3, "output": 1.2, "cached": 0.006}
+      },
+      "deepseek-v4-pro": {
+        "input_tokens": 1000000,
+        "images": false,
+        "price": {"input": 1.32, "output": 3.96, "cached": 0.044}
+      }
+    }
+  },
+  "Alibaba": {
+    "price_page": "https://www.alibabacloud.com/help/en/model-studio/model-pricing",
+    "note": "The context of 1,000,000 includes the answer; this is the limit when the model thinks. International prices. What is read from the cache is not on that page, so it counts like other input.",
+    "models": {
+      "qwen4-max": {
+        "input_tokens": 983616,
+        "images": true,
+        "price": {"input": 1.5, "output": 4.5}
+      },
+      "qwen3.7-plus": {
+        "input_tokens": 983616,
+        "images": true,
+        "price": {"input": 0.4, "output": 1.6, "above": 256000, "long": {"input": 1.2, "output": 4.8}}
+      },
+      "qwen3.8-flash": {
+        "input_tokens": 983616,
+        "images": true,
+        "price": {"input": 0.15, "output": 0.47}
+      }
+    }
+  },
+  "Moonshot AI": {
+    "price_page": "https://platform.kimi.ai/docs/pricing/chat",
+    "models": {
+      "kimi-k3.1-pro": {
+        "input_tokens": 1048576,
+        "images": true,
+        "price": {"input": 2, "output": 10, "cached": 0.2}
+      },
+      "kimi-k3.1-pro-highspeed": {
+        "input_tokens": 1048576,
+        "images": true,
+        "price": {"input": 4, "output": 20, "cached": 0.2}
+      },
+      "kimi-k3.2-flash": {
+        "input_tokens": 1048576,
+        "images": true,
+        "price": {"input": 0.3, "output": 1.2, "cached": 0.006}
+      }
+    }
+  },
+  "Meta": {
+    "price_page": "https://dev.meta.ai/docs/pricing",
+    "models": {
+      "muse-wonder-1.0": {
+        "input_tokens": 1048576,
+        "images": true,
+        "price": {"input": 4, "output": 20, "cached": 0.2}
+      },
+      "muse-spark-1.3": {
+        "input_tokens": 1048576,
+        "images": true,
+        "price": {"input": 1.25, "output": 4.25, "cached": 0.15}
+      },
+      "muse-ember-1.1": {
+        "input_tokens": 1048576,
+        "images": true,
+        "price": {"input": 0.07, "output": 0.35, "cached": 0.002}
+      }
+    }
+  },
+  "MiniMax": {
+    "price_page": "https://platform.minimax.io/docs/guides/pricing-paygo",
+    "models": {
+      "minimax-m4": {
+        "input_tokens": 1000000,
+        "images": true,
+        "price": {"input": 0.8, "output": 3.1, "cached": 0.05}
+      },
+      "minimax-m4-highspeed": {
+        "input_tokens": 1000000,
+        "images": true,
+        "price": {"input": 1.6, "output": 6.2, "cached": 0.1}
+      },
+      "minimax-m3.1-flash": {
+        "input_tokens": 1000000,
+        "images": true,
+        "price": {"input": 0.15, "output": 0.6, "cached": 0.015}
+      }
+    }
+  },
+  "Mistral": {
+    "price_page": "https://mistral.ai/pricing/api/",
+    "models": {
+      "mistral-5-flash": {
+        "input_tokens": 1000000,
+        "images": true,
+        "price": {"input": 0.21, "output": 0.6, "cached": 0.025}
+      },
+      "mistral-5-nano": {
+        "input_tokens": 1000000,
+        "images": true,
+        "price": {"input": 0.105, "output": 0.3, "cached": 0.0125}
+      },
+      "mistral-large-4": {
+        "input_tokens": 1000000,
+        "images": true,
+        "price": {"input": 0.7, "output": 2.1, "cached": 0.07}
+      },
+      "mistral-large-latest": {
+        "input_tokens": 1000000,
+        "images": true,
+        "price": {"input": 0.7, "output": 2.1, "cached": 0.07}
+      }
+    }
+  },
+  "StepFun": {
+    "price_page": "https://platform.stepfun.ai/docs/en/pricing/details",
+    "models": {
+      "step-5": {
+        "input_tokens": 1000000,
+        "images": true,
+        "price": {"input": 1, "output": 2.7, "cached": 0.1}
+      }
+    }
+  },
+  "xAI": {
+    "price_page": "https://docs.x.ai/docs/models",
+    "models": {
+      "grok-4.7": {
+        "input_tokens": 500000,
+        "images": true,
+        "price": {"input": 2, "output": 6, "cached": 0.5, "above": 199999, "long": {"input": 4, "output": 12, "cached": 1}}
+      }
+    }
+  },
+  "Xiaomi": {
+    "price_page": "https://mimo.mi.com/docs/en-US/price/pay-as-you-go",
+    "models": {
+      "mimo-v2.6-pro": {
+        "input_tokens": 1000000,
+        "images": true,
+        "price": {"input": 0.435, "output": 0.87, "cached": 0.0036}
+      },
+      "mimo-v2.6-flash": {
+        "input_tokens": 1000000,
+        "images": true,
+        "price": {"input": 0.14, "output": 0.28, "cached": 0.0028}
+      }
+    }
+  },
+  "Z.ai": {
+    "price_page": "https://docs.z.ai/guides/overview/pricing",
+    "models": {
+      "glm-5.4": {
+        "input_tokens": 1000000,
+        "images": true,
+        "price": {"input": 1.4, "output": 4.4, "cached": 0.26}
+      },
+      "glm-5.3-flash": {
+        "input_tokens": 1000000,
+        "images": true,
+        "price": {"input": 0.15, "output": 0.5, "cached": 0.03}
+      },
+      "glm-5.3-flashx": {
+        "input_tokens": 1000000,
+        "images": true,
+        "price": {"input": 0.37, "output": 1.25, "cached": 0.075}
+      }
+    }
+  }
+}

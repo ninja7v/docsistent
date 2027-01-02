@@ -11,6 +11,10 @@ class NoOdds(LLMError):
     """The server or model does not tell how likely its answers are."""
 
 
+class Lost(LLMError):
+    """The answer did not arrive, but may have to be paid."""
+
+
 class Unavailable(LLMError):
     """Out of quota, not logged in: every further call would fail too."""
 

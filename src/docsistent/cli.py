@@ -25,12 +25,15 @@ from .llm import (
     SMALL,
     LLMError,
     Unavailable,
+    check_limit,
     chosen,
+    price_of,
     reading_size,
     reads_images,
 )
 from .load import LoadError, load
 from .pipeline import BILLED_CHARS, READ_CHARS, SMALL_CALLS, Checker, Result, TooLarge, chars, small_size
+from .prices import Price, Usage, shown
 from .report import FORMATS, is_report
 from .safe import clean
 
@@ -86,6 +89,14 @@ def dollars(text: str) -> float | None:
     if not 0 <= value < float("inf"):
         raise ValueError("not an amount")
     return value
+
+
+def price(text: str) -> Price:
+    read, _, written = text.partition("/")
+    values = float(read), float(written)
+    if not all(0 <= x < float("inf") for x in values):
+        raise ValueError("not a price")
+    return Price(*values)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -191,7 +202,14 @@ def parser() -> argparse.ArgumentParser:
         type=dollars,
         metavar="USD",
         help="start no more model calls once they cost this much at API list prices; those already running still "
-        "finish. Only with Claude Code, as the others do not tell the price",
+        "finish. 'none' for no limit",
+    )
+    p.add_argument(
+        "--price",
+        type=price,
+        metavar="IN/OUT",
+        help="what the model costs, in dollars for a million tokens read and written, such as 2/10; "
+        "needed for --max-cost if docsistent does not know it",
     )
     p.add_argument("--format", choices=list(FORMATS), default="text")
     p.add_argument("-o", "--output", type=Path, help="write the report here instead of the terminal")
@@ -281,6 +299,40 @@ def _reading(a: argparse.Namespace) -> tuple[int, tuple[str | None, ...]]:
     return max(2000, size), readers
 
 
+def _models(a: argparse.Namespace, readers: tuple[str | None, ...]) -> list[str | None]:
+    usual = a.model or (DEFAULT_MODEL if chosen(a.backend) in ("api", "cli") else None)
+    return [m or usual for m in readers]
+
+
+def _check_limit(a: argparse.Namespace, readers: tuple[str | None, ...]) -> None:
+    if a.max_cost is not None:
+        check_limit(chosen(a.backend), _models(a, readers), a.base_url, a.price)
+
+
+def _costs(a: argparse.Namespace, readers: tuple[str | None, ...]) -> bool:
+    """Whether --max-cost would work, and calls cost something at all."""
+    backend, models = chosen(a.backend), _models(a, readers)
+    try:
+        check_limit(backend, models, a.base_url, a.price)
+    except LLMError:
+        return False
+    return not all((p := price_of(backend, m, a.base_url, a.price)) and p.input == p.output == 0 for m in models)
+
+
+def _reading_cost(a: argparse.Namespace, readers: tuple[str | None, ...], sent: int, calls: int) -> str:
+    known = [price_of(chosen(a.backend), m, a.base_url, a.price) for m in _models(a, readers)]
+    if not all(known):
+        return "There are no measurements to estimate a cost from for these options."
+    if not any(p.input or p.output for p in known):
+        return "The model runs on your own computer, or is free, so it costs nothing."
+    each = Usage(int(sent / 4 / max(1, calls)), 0)  # English has about 4 characters per token
+    cost = sum(p.of(each) for p in known) * calls / len(known)
+    return (
+        f"Reading the texts costs about {shown(cost)} at API list prices. The answers, which include thinking, and "
+        "judging and proving come on top, and often cost more than that."
+    )
+
+
 def _no_images(a: argparse.Namespace) -> str:
     """Why --images cannot be used with this backend and model. Empty if it can."""
     if chosen(a.backend) in SEES:
@@ -359,10 +411,11 @@ def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
             f"That is over the limit of {a.max_batches}, so the check would be refused. "
             f"Accept it with --max-batches {calls}."
         )
-    key = chat.billed(chosen(a.backend, a.max_cost))
+    _check_limit(a, readers)
+    key = chat.billed(chosen(a.backend))
     if key and sent > BILLED_CHARS and not a.accept_cost:
         out.append(f"This is billed to the owner of {key}, so it needs --accept-cost. Ask, if that is not you.")
-    limits = "--max-calls or --max-cost" if chosen(a.backend, a.max_cost) == "cli" else "--max-calls"
+    limits = "--max-calls or --max-cost" if _costs(a, readers) else "--max-calls"
     out.append(
         ("Asking again, judging and proving add small" if small else "Judging and proving add smaller")
         + " calls for every suspicion"
@@ -373,7 +426,7 @@ def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
             else "."
         )
         + (f" All together stop at {a.max_calls:,}." if a.max_calls is not None else "")
-        + (f" No more start after ${a.max_cost:.2f}." if a.max_cost is not None else "")
+        + (f" No more start after {shown(a.max_cost)}." if a.max_cost is not None else "")
         + (f" Limit them with {limits}." if a.max_calls is None and a.max_cost is None else "")
     )
     claude = a.backend in ("auto", "api", "cli") and a.model in (None, DEFAULT_MODEL)
@@ -388,7 +441,7 @@ def _preview(docs: list[Doc], a: argparse.Namespace, log=lambda m: None) -> str:
             "It depends on how much is found."
         )
     else:
-        out.append("There are no measurements to estimate a cost from for these options.")
+        out.append(_reading_cost(a, readers, sent, small.calls if small else calls))
     return "\n".join([*out, "Answers that are already cached cost nothing."])
 
 
@@ -407,9 +460,13 @@ def _overwrites(output: Path, docs: list[Doc], sources: list[str]) -> bool:
 
 
 def _spent(llm: LLM, start: float) -> str:
-    spent = f", ${llm.cost:.2f} at API list prices" if llm.cost else ""
+    spent = f", {shown(llm.cost)} at API list prices" if llm.cost else ""
+    if llm.cost and llm.estimated:
+        spent = f", about {shown(llm.cost)} at API list prices (partly estimated, as not all tokens were told)"
+    if llm.unpriced:
+        spent += f", without the calls to {llm.unpriced}, whose price is not known (--price)" if llm.cost else ""
     if any(llm.tokens):
-        spent = f", {llm.tokens[0]:,} tokens read and {llm.tokens[1]:,} written"
+        spent = f", {llm.tokens[0]:,} tokens read and {llm.tokens[1]:,} written{spent}"
     return f"{llm.calls} model calls, {llm.cached} from cache, {round(time.time() - start)} s{spent}"
 
 
@@ -502,7 +559,8 @@ def _run(a: argparse.Namespace) -> int:
                 log(f"{', '.join(k for k, v in unused.items() if v)} not used: small models read in short parts")
             if _small(a) and a.small_model is None:
                 log(f"{a.model} is taken for a small model, so it is asked short questions (--no-small-model)")
-            llm = LLM(a.backend, a.model, cache, a.base_url, a.max_calls, a.max_cost)
+            _check_limit(a, readers)
+            llm = LLM(a.backend, a.model, cache, a.base_url, a.max_calls, a.max_cost, a.price)
             res = Checker(
                 llm,
                 a.mode,
@@ -526,7 +584,8 @@ def _run(a: argparse.Namespace) -> int:
                 "model": llm.model or "default",
                 "second_reader": readers[1] if len(readers) > 1 else None,
                 "tokens": llm.tokens,
-                "cost_by_stage": {k: round(v, 2) for k, v in llm.stage_cost.items()},
+                "cost": round(llm.cost, 4),
+                "cost_by_stage": {k: round(v, 4) for k, v in llm.stage_cost.items()},
             }
             log(_spent(llm, start))
     except Unavailable as e:

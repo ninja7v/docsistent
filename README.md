@@ -182,7 +182,8 @@ how much is read at once, whether a second model reads along, whether pictures a
 | `--accept ID` | Accepts only this finding, see [below](#accepting-findings). |
 | `--baseline FILE` | Hides the findings accepted in this file, see [below](#accepting-findings). |
 | `--max-calls N` | Stops after N model calls of any size, not counting cached answers. Useful with `--mode deep`, whose number of calls is not known in advance. The same command then continues where it stopped. |
-| `--max-cost USD` | Starts no more model calls once they have cost this much at API list prices. Calls that are already running still finish, so the total can end somewhat higher. Only with Claude Code, because the others do not tell the price; use `--max-calls` there. `none` switches off a limit from `pyproject.toml`. |
+| `--max-cost USD` | Starts no more model calls once they have cost this much at API list prices. Calls that are already running still finish, so the total can end somewhat higher. Works with every backend: some tell the cost, for the others it is counted from the tokens and a built-in price list. Agents that do not tell their tokens (Kimi Code, Copilot, Hermes) are estimated. `none` switches off a limit from `pyproject.toml`. |
+| `--price IN/OUT` | What the model costs, in dollars for a million tokens read and written, such as `2/10`. Needed for `--max-cost` with models that docsistent does not know, and replaces the built-in price. Not accepted from `pyproject.toml`. |
 | `--cache-dir DIR` | Keeps the saved answers in another folder. Use only a folder you trust: the answers in it are believed. |
 | `--smt-dir DIR` | Saves each solver-supported conflict as SMT-LIB, to replay in any solver. |
 | `-v` | Shows the logic used, what its names mean, and the suspicions that were dismissed. |
@@ -254,7 +255,7 @@ fail-on = "gap"
 ```
 
 Also possible: `batch-chars`, `check-urls`, `compare`, `crawl`, `format`, `gitignore`, `images`, `max-batches`, `max-calls`, `max-cost`, `max-images`, `mode`, `model`, `passes`, `second-reader`, `small-model`, `workers`.
-`accept-cost`, `backend`, `base-url`, `cache-dir`, `output` and `smt-dir` are refused, so that a repository you downloaded cannot choose who receives your documents, what you pay, which files are written or which saved answers are used.
+`accept-cost`, `backend`, `base-url`, `cache-dir`, `output`, `price` and `smt-dir` are refused, so that a repository you downloaded cannot choose who receives your documents, what you pay, which files are written or which saved answers are used.
 
 ### In GitHub Actions
 
@@ -650,7 +651,7 @@ uv run pytest                                  # offline, no AI calls
 uv run ruff format                             # format the code
 uv run ruff check --fix                        # find mistakes, fix the simple ones
 sh bench/fetch.sh                              # download the benchmark documents
-uv run python bench/models.py                  # are the limits of the models still right? Free, no key
+uv run python bench/models.py                  # are the limits and prices of the models still right? Free, no key
 uv run python bench/recall.py huge 200000      # does the search find related excerpts? Free, needs saved answers
 uv run python bench/labelled.py fetch          # then before, after, articles or proof instead of fetch; these cost money
 uv run python bench/pictures.py                # shows how to make and check documents with pictures

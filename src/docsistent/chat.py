@@ -9,10 +9,12 @@ import os
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 
-from .errors import LLMError, NoOdds, Unavailable, failure
+from . import prices
+from .errors import LLMError, Lost, NoOdds, Unavailable, failure
 from .safe import open_without_redirects
 
 WAIT = 5  # seconds before the first new attempt when a server is busy
@@ -76,11 +78,18 @@ def check(name: str, model: str | None, base_url: str | None) -> None:
 
 
 def call(
-    name: str, base_url: str | None, model: str, system: str, prompt: str, schema: dict, effort: str = "medium"
-) -> tuple[str, dict]:
-    """The answer text and the token usage."""
+    name: str,
+    base_url: str | None,
+    model: str,
+    system: str,
+    prompt: str,
+    schema: dict,
+    effort: str,
+    report: Callable[[prices.Usage | None], None],
+) -> str:
+    """The answer text. What it took is reported first, as answers that cannot be used are billed too."""
     if name == "ollama":
-        return _ollama(base_url, model, system, prompt, schema, effort)
+        return _ollama(base_url, model, system, prompt, schema, effort, report)
     p = PROVIDERS[name]
     fmt = {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": schema}}
     body = {
@@ -95,19 +104,20 @@ def call(
     data = _post(name, _request(name, base_url, "/chat/completions", body))
     try:
         choice = data["choices"][0]
+        used = prices.from_chat(data.get("usage"))
+        report(used)
         text, stop = choice["message"].get("content") or "", choice.get("finish_reason")
     except (KeyError, IndexError, TypeError) as e:
         raise LLMError(f"{name} sent an unexpected answer: {str(data)[:300]}") from e
     if stop not in ("stop", None):
         raise LLMError(f"{name} gave no usable answer (finish reason: {stop})")
-    usage = data.get("usage") or {}
-    seen, sent = usage.get("prompt_tokens") or 0, len(system) + len(prompt)
+    seen, sent = used.input if used else 0, len(system) + len(prompt)
     if seen and sent > 20_000 and seen < sent / 10:  # text has 3 to 5 characters per token
         raise LLMError(
             f"{name} read only {seen} tokens of a text of {sent} characters, so it was cut. "
             "Lower --batch-chars or give the model a larger context"
         )
-    return text, usage
+    return text
 
 
 def _request(name: str, base_url: str | None, path: str, body: dict | None = None) -> urllib.request.Request:
@@ -154,7 +164,7 @@ def llama(name: str, base_url: str | None, model: str | None) -> Llama | None:
     return None
 
 
-def _ollama(base_url: str | None, model: str, system: str, prompt: str, schema: dict, effort: str) -> tuple[str, dict]:
+def _ollama(base_url: str | None, model: str, system: str, prompt: str, schema: dict, effort: str, report) -> str:
     """Ollama's own format: its OpenAI format has no context size, and the usual one is only 4096 on small cards."""
     room = ANSWER_TOKENS
     while room < (len(system) + len(prompt)) / 2 + ANSWER_TOKENS:  # in few steps: a new size loads the model again
@@ -175,9 +185,12 @@ def _ollama(base_url: str | None, model: str, system: str, prompt: str, schema: 
         text, stop = data["message"].get("content") or "", data.get("done_reason")
     except (KeyError, TypeError, AttributeError) as e:
         raise LLMError(f"ollama sent an unexpected answer: {str(data)[:300]}") from e
+    report(
+        prices.from_chat({"prompt_tokens": data.get("prompt_eval_count"), "completion_tokens": data.get("eval_count")})
+    )
     if stop not in ("stop", None):
         raise LLMError(f"ollama gave no usable answer (finish reason: {stop})")
-    return text, {"prompt_tokens": data.get("prompt_eval_count"), "completion_tokens": data.get("eval_count")}
+    return text
 
 
 @lru_cache
@@ -249,6 +262,8 @@ def _post(name: str, req: urllib.request.Request) -> dict:
             time.sleep(min(int(after), 120) if after.isdigit() else WAIT * 3**attempt)
         except ValueError as e:
             raise LLMError(f"{name} did not send JSON; check --base-url") from e
+        except (TimeoutError, http.client.IncompleteRead) as e:
+            raise Lost(f"{name} did not finish its answer: {e}") from e
         except (OSError, http.client.HTTPException) as e:
             raise LLMError(f"cannot reach {name} at {req.full_url}: {e}") from e
     raise AssertionError

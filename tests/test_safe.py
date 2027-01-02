@@ -60,7 +60,7 @@ def test_the_api_key_does_not_follow_a_redirect(redirect, monkeypatch):
     url, got = redirect
     monkeypatch.setenv("DOCSISTENT_API_KEY", "secret")
     with pytest.raises(LLMError, match="redirected"):
-        chat.call("openai-compatible", url, "m", "s", "p", {})
+        chat.call("openai-compatible", url, "m", "s", "p", {}, "low", print)
     assert not got
 
 

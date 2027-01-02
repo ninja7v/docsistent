@@ -35,7 +35,8 @@ def run(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli, "user_cache", lambda: tmp_path.parent / f"{tmp_path.name}-cache")
 
     def go(llm, *args):
-        for k, v in {"calls": 1, "cached": 0, "cost": 0, "tokens": [0, 0], "stage_cost": {}}.items():
+        usual = {"calls": 1, "cached": 0, "cost": 0, "tokens": [0, 0], "stage_cost": {}}
+        for k, v in (usual | {"estimated": False, "unpriced": None}).items():
             setattr(llm, k, v)
 
         def make(backend, model, *rest):

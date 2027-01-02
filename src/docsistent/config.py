@@ -28,8 +28,8 @@ ALLOWED = (
     "workers",
 )
 # The file can come with somebody else's repository, so it must not decide who receives the documents
-# and the API key, what is spent, which files are written, nor which saved answers are believed.
-REFUSED = ("accept-cost", "backend", "base-url", "cache-dir", "output", "smt-dir")
+# and the API key, what is spent or counted as spent, which files are written, nor which saved answers are believed.
+REFUSED = ("accept-cost", "backend", "base-url", "cache-dir", "output", "price", "smt-dir")
 
 
 SWITCHES = ("check-urls", "gitignore", "images", "small-model")

@@ -11,11 +11,12 @@ import docsistent.cli as cli
 from docsistent import chat
 from docsistent import prompts as P
 from docsistent.baseline import Baseline
-from docsistent.config import options
+from docsistent.config import ConfigError, options
 from docsistent.document import Doc
 from docsistent.llm import DEFAULT_MODEL, SECOND_READER, reading_size, reads_images
 from docsistent.load import LoadError, excluded, load
 from docsistent.pipeline import Evidence, Finding, Result
+from docsistent.prices import Price
 
 
 @pytest.mark.parametrize(
@@ -355,10 +356,30 @@ def test_the_cost_limit_can_be_a_shared_option(tmp_path):
 
 def test_a_dry_run_does_not_promise_a_cost_limit_that_the_check_refuses(run, monkeypatch, capsys):
     assert "or --max-cost" in run(Fake(), "--dry-run", "--backend", "cli")[1]
+    free = run(Fake(), "--dry-run", "--backend", "ollama", "--model", "m", "--max-cost", "1")
+    assert free[0] == 0 and "costs nothing" in free[1]
     assert "--max-cost" not in run(Fake(), "--dry-run", "--backend", "ollama", "--model", "m")[1]
-    assert run(Fake(), "--dry-run", "--backend", "ollama", "--model", "m", "--max-cost", "1")[0] == 2
+    unknown = ("--dry-run", "--backend", "openai", "--model", "m")
+    assert "--max-cost" not in run(Fake(), *unknown)[1]
+    assert run(Fake(), *unknown, "--max-cost", "1")[0] == 2 and "--price" in run.err
+    for known in ((*unknown, "--price", "2/10"), ("--dry-run", "--backend", "openai", "--model", "gpt-6-luna")):
+        out = run(Fake(), *known)[1]
+        assert "or --max-cost" in out and "Reading the texts costs about $" in out
+        assert run(Fake(), *known, "--max-cost", "1")[0] == 0
+    # The second reader has to have a price too.
+    assert run(Fake(), *known, "--second-reader", "m", "--max-cost", "1")[0] == 2 and "price of m" in run.err
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
-    assert run(Fake(), "--dry-run", "--max-cost", "1")[0] == 2
+    assert run(Fake(), "--dry-run", "--max-cost", "1")[0] == 0
+
+
+def test_prices_on_the_command_line(tmp_path):
+    assert cli.parser().parse_args(["a.md", "--price", "0.5/2"]).price == Price(0.5, 2)
+    for bad in ("2", "2/", "/2", "-1/2", "nan/1", "1/2/3", "a/b"):
+        with pytest.raises(SystemExit):
+            cli.parser().parse_args(["a.md", "--price", bad])
+    (tmp_path / "pyproject.toml").write_text('[tool.docsistent]\nprice = "0/0"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="price"):  # it would switch off the user's own limit
+        options(tmp_path / "pyproject.toml")
 
 
 def test_images_need_a_backend_that_can_see(run, capsys):
