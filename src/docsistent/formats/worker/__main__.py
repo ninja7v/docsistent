@@ -163,6 +163,10 @@ if __name__ == "__main__":
             import workbook
 
             answer = {"sheets": workbook.sheets(body, calc.sheets if kind == "ods" else workbook.excel)}
+        elif kind == "mail":
+            import mail
+
+            answer = mail.read(body)
         elif kind == "svg":
             answer = drawing(body)
         else:

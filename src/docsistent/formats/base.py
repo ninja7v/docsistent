@@ -11,6 +11,14 @@ Link = tuple[int, str, str]  # line, kind, target; the kinds are explained in Fo
 
 
 @dataclass
+class Attachment:
+    name: str
+    media_type: str
+    data: bytes
+    content: Content | None = None  # of a mail, which is not in a file of its own
+
+
+@dataclass
 class Content:
     """A document as it is shown to the model."""
 
@@ -21,6 +29,8 @@ class Content:
     unit: str = "line"  # what the linemap counts, if the source has no lines: "page", "section", "slide" or "row"
     rows: list[tuple[str, int]] = field(default_factory=list)  # for "row", which counts these: sheet and row in it
     inline: dict[str, str] = field(default_factory=dict)  # pictures inside the document, see Doc
+    attachments: list[Attachment] = field(default_factory=list)
+    pictures: list[dict] | None = None  # as Format.pictures gives them, if they are known already
 
 
 class Format:

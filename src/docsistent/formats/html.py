@@ -64,7 +64,8 @@ def _describe_images(soup: BeautifulSoup) -> dict[str, str]:
             tag.decompose()  # an icon
     for tag in soup.find_all("img"):
         src = tag.get("data-src") or tag.get("src") or ""
-        if tag.get("alt") == "" or not src:  # an empty description marks decoration
+        dot = {tag.get("width"), tag.get("height")} & {"0", "1"}  # it only tells the sender that a mail was opened
+        if tag.get("alt") == "" or not src or dot:  # an empty description marks decoration
             tag.decompose()
         else:
             target = re.sub(r"\s", "%20", src.strip())
@@ -75,11 +76,14 @@ def _describe_images(soup: BeautifulSoup) -> dict[str, str]:
     return inline
 
 
-def convert(html: str) -> Content:
+def convert(html: str, whole: bool = False) -> Content:
+    """`whole` is for mails: there, nothing is navigation or belongs to the site around the text."""
     soup = BeautifulSoup(re.sub("[\ue000\ue001]", "", html), "html.parser")
     links = [a["href"] for a in soup.find_all("a", href=True)]  # before the navigation is removed
     _mark_lines(soup)
-    for tag in soup(["script", "style", "nav", "footer", "noscript", "button", "form"]):
+    for tag in soup(
+        ["script", "style"] if whole else ["script", "style", "nav", "footer", "noscript", "button", "form"]
+    ):
         tag.decompose()
     for tag in soup.select("a.headerlink, a.anchor"):
         tag.decompose()
@@ -94,10 +98,13 @@ def convert(html: str) -> Content:
     candidates += [soup.select_one("[role=main]"), soup.select_one("body")]
     # Some sites have an empty <main>; fall through to something with content.
     full = size(soup) or 1
-    root = next((c for c in candidates if c and size(c) > 0.2 * full), soup)
-    md = markdownify(
-        str(root), heading_style="ATX", escape_underscores=False, escape_asterisks=False, escape_misc=False
-    )
+    root = soup if whole else next((c for c in candidates if c and size(c) > 0.2 * full), soup)
+    try:
+        md = markdownify(
+            str(root), heading_style="ATX", escape_underscores=False, escape_asterisks=False, escape_misc=False
+        )
+    except RecursionError:  # elements in each other hundreds of times, as in long chains of replies
+        md = root.get_text("\n")
     lines, linemap, last = [], [], 1
     for x in split_lines(md.strip()):
         mark = re.search(r"\ue000(\d+)\ue001", x)

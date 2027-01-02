@@ -273,14 +273,22 @@ def as_json(r: Result, verbose: bool = False) -> str:
 def sarif(r: Result, verbose: bool = False) -> str:
     paths = {d.name: d.path.resolve() for d in r.docs if d.path}
 
+    def holder(doc):
+        """The mail that it was attached to, or else the document itself."""
+        d = r.doc(doc)
+        if d.path or d.url:
+            return doc
+        return next((x.name for x in r.docs if (x.path or x.url) and doc.startswith(f"{x.name}/")), doc)
+
     def uri(doc):  # code hosts expect paths relative to the repository, i.e. where the tool is run
+        doc = holder(doc)
         p = paths.get(doc)
         if p is None:
             return doc
         return quote(p.relative_to(Path.cwd()).as_posix()) if p.is_relative_to(Path.cwd()) else p.as_uri()
 
     def loc(doc, line, end=None, message=None):
-        if r.doc(doc).unit != "line":  # GitHub needs a line, so the text tells the place
+        if r.doc(doc).unit != "line" or holder(doc) != doc:  # GitHub needs a line, so the text tells the place
             message = r.place(doc, line) + (f": {message}" if message else "")
             line = end = 1
         x = {
@@ -295,7 +303,8 @@ def sarif(r: Result, verbose: bool = False) -> str:
     results = []
     for f in r.findings:
         first, *rest = f.evidence
-        where = "" if r.doc(first.doc).unit == "line" else f"{r.place(first.doc, first.line)}: "
+        own_line = r.doc(first.doc).unit == "line" and holder(first.doc) == first.doc
+        where = "" if own_line else f"{r.place(first.doc, first.line)}: "
         results.append(
             {
                 "ruleId": f.verdict,

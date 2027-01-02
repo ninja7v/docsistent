@@ -129,6 +129,7 @@ Changing a file repeats the reading step for the parts it is in or is compared w
 | Presentations | PowerPoint (`.pptx`), LibreOffice Impress (`.odp`) | slides |
 | Spreadsheets | Excel (`.xlsx`, `.xlsm`), LibreOffice Calc (`.ods`) | sheets and rows |
 | Tables as text | `.csv`, `.tsv` | lines |
+| Mails | `.eml`, Outlook (`.msg`) | the quoted text |
 
 Diagrams written as text (Mermaid, PlantUML, ASCII) are read, and with Claude also [pictures](#comparing-pictures-with-the-text).
 Other file types are refused.
@@ -144,6 +145,9 @@ Other file types are refused.
 - A PDF next to a file with the same name in another format is taken for its export, and left out unless you name it.
 - In a folder, CSV and TSV files over 200,000 bytes are taken for data and left out unless you name them.
   What separates the cells is found out from the file: commas, semicolons, tabs or `|`.
+- Attachments of mails are read as documents of their own, named like `mail.eml/contract.pdf`, and so are mails in mails. Equal files are read once.
+  Those that cannot be read, such as `.zip` or `.doc` files, are listed as warnings. From calendar entries and contacts in `.msg` files, only the title and the text are read.
+- In a folder, files of other kinds are not read. The log names them, or counts them by kind if there are more than 10.
 - In a folder, hidden files and files that Git ignores are left out; `--no-gitignore` reads the ignored ones.
 - `--exclude` can be repeated and ignores case.
   Without a slash (`old`, `*.txt`) it matches a file or folder name at any depth, with one (`old/*`) the path from the checked folder or from the current one.
@@ -190,7 +194,7 @@ Failed parts are listed as warnings in every format, including suspicions that c
 
 With Claude, docsistent also reads charts, diagrams, technical drawings, screenshots, maps and photos, and reports where they contradict the text or each other.
 This is new and only works with Claude so far: docsistent does not send pictures to other providers yet. `--no-images` switches it off.
-It covers PDF, Word (.docx) and PowerPoint (.pptx) files, and pictures that Markdown, HTML and other text files link to.
+It covers PDF, Word (.docx) and PowerPoint (.pptx) files, pictures attached to mails, and pictures that Markdown, HTML and other text files link to.
 
 ```sh
 docsistent manuals/ --dry-run     # no AI: how many pictures would be read

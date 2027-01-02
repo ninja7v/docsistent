@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import os
 import re
@@ -12,10 +13,11 @@ import urllib.request
 from collections import Counter, deque
 from collections.abc import Iterable
 from fnmatch import fnmatchcase
+from itertools import chain, count
 from pathlib import Path
 
 from .document import Doc
-from .formats import SUFFIXES, format_of, format_of_response
+from .formats import MAIL, SUFFIXES, format_of, format_of_response
 from .safe import OwnNetwork, in_own_network, open_public, which
 
 SKIP_DIRS = {"node_modules", "__pycache__", "venv", "site-packages"}
@@ -23,6 +25,8 @@ USER_AGENT = "Mozilla/5.0 (compatible; docsistent)"
 
 
 MAX_PAGE = 50_000_000  # bytes
+NAMED, KINDS = 10, 15  # files that are named when they are not read, and otherwise kinds of them
+SYSTEM_FILES = {"desktop.ini", "thumbs.db"}  # made by Windows
 TABLES = (".csv", ".tsv")
 MAX_TABLE = 200_000  # bytes, in folders: larger ones are usually data, and cost much to read
 
@@ -232,7 +236,7 @@ def _crawl(
             except ValueError:  # malformed address
                 continue
             if not re.search(
-                r"\.(png|jpe?g|gif|svg|webp|pdf|docx|odt|pptx|odp|xlsx|xlsm|ods|csv|tsv|zip|gz|js|css|xml|ico)$",
+                r"\.(png|jpe?g|gif|svg|webp|pdf|docx|odt|pptx|odp|xlsx|xlsm|ods|csv|tsv|eml|msg|zip|gz|js|css|xml|ico)$",
                 nxt,
                 re.IGNORECASE,
             ):
@@ -262,8 +266,19 @@ def _project(folder: Path) -> Path:
     return folder
 
 
+def _unread(files: list[Path], folder: Path, src: str) -> str:
+    """So that nobody takes them for checked. By name if they are few, as projects can have thousands."""
+    start = f"{len(files):,} file{'s' * (len(files) != 1)} in {src} not read as documents"
+    if len(files) <= NAMED:
+        return f"{start}: {', '.join(f.relative_to(folder).as_posix() for f in files)}"
+    kinds = Counter(f.suffix.lower() or "without ending" for f in files).most_common()
+    more = sum(n for _, n in kinds[KINDS:])
+    shown = [f"{n:,} {kind}" for kind, n in kinds[:KINDS]] + ([f"{more:,} others"] if more else [])
+    return f"{start}: {', '.join(shown)}"
+
+
 def _has_source(pdf: Path, files: list[Path]) -> bool:
-    other = (".pdf", *TABLES)  # nobody exports these as a PDF
+    other = (".pdf", *TABLES, *MAIL.suffixes)  # a PDF is hardly an export of these
     return any(f.stem == pdf.stem and f.parent == pdf.parent and f.suffix.lower() not in other for f in files)
 
 
@@ -293,6 +308,60 @@ def _with_includes(path: Path, warnings: list[str], exclude: Iterable[str], used
     return docs
 
 
+def _with_attachments(docs: list[Doc], log, warnings: list[str], exclude: Iterable[str], used: set[str]) -> list[Doc]:
+    """Each followed by what is attached to it, and to the mails in it. Of equal files only one is read."""
+    sizes: dict[int, list[Doc]] = {}
+    for d in docs if any(x.attachments for x in docs) else ():
+        if d.path:
+            sizes.setdefault(d.path.stat().st_size, []).append(d)
+    seen: dict[str, str] = {}
+
+    def digest(data: bytes) -> str:
+        return hashlib.sha256(data).hexdigest()
+
+    def attached(doc: Doc) -> list[Doc]:
+        out, names = [doc], set()
+        for x in doc.attachments:
+            stem, dot, suffix = x.name.rpartition(".") if "." in x.name else (x.name, "", "")
+            others = (f"{stem} ({n}){dot}{suffix}" for n in count(2))
+            own = next(y for y in chain([x.name], others) if y.lower() not in names)
+            names.add(own.lower())
+            name = f"{doc.name}/{own}"
+            hits = excluded(exclude, own, name)
+            used.update(hits)
+            if hits:
+                log(f"{name} left out by --exclude")
+                continue
+            if x.content:
+                out += attached(Doc(name, **vars(x.content)))
+                continue
+            if not x.data:
+                warnings.append(f"an attachment is missing from the check: {name} is empty, or only a link to a file")
+                continue
+            kind = format_of(own) if Path(own).suffix.lower() in SUFFIXES else format_of_response(x.media_type, own)
+            if not kind:
+                warnings.append(f"an attachment is missing from the check: {name} is of a kind that cannot be read")
+                continue
+            if Path(own).suffix.lower() in TABLES and len(x.data) > MAX_TABLE:
+                log(f"{name} left out: a table of {len(x.data):,} bytes is probably data. Save and name it to read it")
+                continue
+            key = digest(x.data)
+            for d in sizes.pop(len(x.data), ()):
+                seen.setdefault(digest(d.path.read_bytes()), d.name)
+            if key in seen:
+                log(f"{name} left out: the same file as {seen[key]}")
+                continue
+            seen[key] = name
+            try:
+                out += attached(Doc(name, data=x.data, **vars(kind.read(x.data))))
+            except ValueError as e:
+                warnings.append(f"an attachment is missing from the check: cannot read {name}: {e}")
+        doc.attachments = []
+        return out
+
+    return [x for d in docs for x in attached(d)]
+
+
 def load(
     sources: list[str],
     crawl: int = 1,
@@ -311,14 +380,24 @@ def load(
             continue
         p = Path(src)
         if p.is_dir():
-            found = sorted(
+            present = sorted(
                 f
                 for f in p.rglob("*")
                 if f.is_file()
-                and f.suffix.lower() in SUFFIXES
                 and not f.name.startswith("~$")  # the mark of Word and Excel for a document that is open
                 and not any(x.startswith(".") or x in SKIP_DIRS for x in f.relative_to(p).parts)
             )
+            found = [f for f in present if f.suffix.lower() in SUFFIXES]
+            others = []
+            for f in present:
+                if f.suffix.lower() not in SUFFIXES and f.name.lower() not in SYSTEM_FILES:
+                    hits = excluded(exclude, f.relative_to(p).as_posix(), f.as_posix())
+                    used |= hits
+                    if not hits:
+                        others.append(f)
+            others = sorted(set(others) - (_gitignored(p, others) if gitignore else set()))
+            if others:
+                log(_unread(others, p, src))
             if not found:
                 raise LoadError(f"no documentation files in {src}")
             kept = []
@@ -353,14 +432,14 @@ def load(
                 try:
                     docs.append(_read(f, f.relative_to(p).as_posix(), root, exclude))
                 except LoadError as e:
-                    warnings.append(f"a file is missing from the check: {e}")
+                    if str(e).endswith("not a mail"):  # other programs use these endings too, such as ROS for robots
+                        log(f"{f} left out: not a mail")
+                    else:
+                        warnings.append(f"a file is missing from the check: {e}")
         elif p.is_file():
             docs += _with_includes(p, warnings, exclude, used)
         else:
             raise LoadError(f"no such file, folder or URL: {src}")
-    for pattern in exclude:
-        if pattern not in used:
-            log(f"--exclude {pattern} matched nothing")
     unique: dict[object, Doc] = {}
     for d in docs:
         unique.setdefault(d.path.resolve() if d.path else d.url or d.name, d)
@@ -371,6 +450,10 @@ def load(
         for d in docs:
             if count[d.name] > 1 and d.path:
                 d.name = longer(d.path)
+    docs = _with_attachments(docs, log, warnings, exclude, used)
+    for pattern in exclude:
+        if pattern not in used:
+            log(f"--exclude {pattern} matched nothing")
     if not any(d.text.strip() for d in docs):
         raise LoadError("the documents are empty")
     return docs

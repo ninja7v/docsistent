@@ -11,7 +11,7 @@ from functools import cached_property
 from pathlib import Path
 from textwrap import shorten
 
-from .formats import Format, markup_of
+from .formats import Attachment, Format, markup_of
 from .safe import join
 
 NUMBER_EVERY = 10  # lines with text
@@ -34,6 +34,10 @@ class Doc:
     exclude: tuple[str, ...] = ()
     own: bool = False  # on a server in the user's own network, which they named
     inline: dict[str, str] = field(default_factory=dict)  # data addresses that were taken out of the text, by target
+
+    attachments: list[Attachment] = field(default_factory=list)  # until load.py makes documents of them
+    pictures: list[dict] | None = None  # see Content
+    data: bytes | None = None  # the file, for one that was attached to a mail
 
     def __post_init__(self):
         if self.markup is None:

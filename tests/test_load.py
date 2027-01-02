@@ -278,3 +278,25 @@ def test_cut_lines_lose_nothing_and_fit():
         assert max(map(width, cut.lines)) <= limit
         for n, text in enumerate(texts, 1):
             assert "".join(x for i, x in enumerate(cut.lines, 1) if cut.source_line(i) == n) == text
+
+
+def test_files_that_are_not_read_are_mentioned(tmp_path):
+    for name in ("a.md", "old/letter.DOC", "scan.jpg", "LICENSE", "x.tmp", ".hidden.doc", "Thumbs.db", "~$letter.doc"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text("text")
+    said = []
+    load([str(tmp_path)], log=said.append, exclude=["*.tmp"])
+    assert said == [f"3 files in {tmp_path} not read as documents: LICENSE, old/letter.DOC, scan.jpg"]
+    for n in range(20):
+        (tmp_path / f"{n}.zip").write_text("x")
+    for n in range(16):
+        (tmp_path / f"a.k{n}").write_text("x")
+    said.clear()
+    load([str(tmp_path)], log=said.append, exclude=["*.tmp"])
+    assert said[0].startswith(f"39 files in {tmp_path} not read as documents: 20 .zip, ")
+    assert said[0].endswith(", 5 others")
+    (tmp_path / "a.md").unlink()
+    said.clear()
+    with pytest.raises(LoadError, match="no documentation files"):
+        load([str(tmp_path)], log=said.append)
+    assert said  # which tells why

@@ -76,13 +76,15 @@ def find(docs: Iterable[Doc], most: int = 50) -> tuple[list[Picture], list[str]]
     able, texts = [], []
     out: list[Picture] = []
     for doc in docs:
-        kind = format_of(doc.path.name) if doc.path else None
-        if not kind or not kind.converted or kind is HTML:
+        kind = format_of(doc.path.name if doc.path else doc.name) if doc.path or doc.data else None
+        if doc.pictures is None and (not kind or not kind.converted or kind is HTML):
             if doc.unit == "line":  # not an Office file from the web
                 texts.append(doc)
             continue
         try:
-            given = kind.pictures(doc.path.read_bytes())
+            given = doc.pictures
+            if given is None:
+                given = kind.pictures(doc.data or doc.path.read_bytes())
         except (OSError, ValueError) as e:
             out.append(Picture(doc.name, doc.source_line(1), "all pictures", b"", why_not=f"cannot be read: {e}"))
             continue
